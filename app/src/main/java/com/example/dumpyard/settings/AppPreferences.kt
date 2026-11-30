@@ -1,0 +1,62 @@
+package com.example.dumpyard.settings
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Persists non-secret app preferences and exposes reactive key/model state. */
+class AppPreferences(
+    context: Context,
+    private val keyVault: KeyVault,
+) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _modelName = MutableStateFlow(
+        sanitizeModelName(prefs.getString(KEY_MODEL_NAME, DEFAULT_MODEL)),
+    )
+    val modelName: StateFlow<String> = _modelName.asStateFlow()
+
+    private val _maskedKeyTail = MutableStateFlow(keyVault.maskedTail())
+    val maskedKeyTail: StateFlow<String?> = _maskedKeyTail.asStateFlow()
+
+    private val _hasKey = MutableStateFlow(keyVault.hasKey())
+    val hasKey: StateFlow<Boolean> = _hasKey.asStateFlow()
+
+    fun saveApiKey(rawKey: String) {
+        keyVault.saveKey(rawKey)
+        _hasKey.value = true
+        _maskedKeyTail.value = keyVault.maskedTail()
+    }
+
+    fun clearApiKey() {
+        keyVault.clearKey()
+        _hasKey.value = false
+        _maskedKeyTail.value = null
+    }
+
+    fun readKeyForRequest(): String? = keyVault.readKeyForRequest()
+
+    fun setModelName(rawModel: String): String {
+        val normalized = sanitizeModelName(rawModel)
+        prefs.edit().putString(KEY_MODEL_NAME, normalized).apply()
+        _modelName.value = normalized
+        return normalized
+    }
+
+    companion object {
+        const val PREFS_NAME = "dumpyard_prefs"
+        const val KEY_MODEL_NAME = "gemini_model_name"
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        val MODEL_PRESETS = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-flash-latest",
+            "gemini-3.8-flash",
+        )
+    }
+}
+
+internal fun sanitizeModelName(rawModel: String?): String {
+    val trimmed = rawModel.orEmpty().trim().removePrefix("models/")
+    return trimmed.ifEmpty { AppPreferences.DEFAULT_MODEL }
+}
