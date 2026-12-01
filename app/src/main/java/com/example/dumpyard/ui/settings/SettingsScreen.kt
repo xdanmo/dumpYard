@@ -43,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.dumpyard.BuildConfig
 import com.example.dumpyard.settings.AppPreferences
 import com.example.dumpyard.ui.common.AdaptiveContentBox
@@ -52,16 +51,15 @@ import com.example.dumpyard.ui.common.AppIconKind
 import com.example.dumpyard.ui.common.GroupedCard
 import com.example.dumpyard.ui.common.GroupedRow
 import com.example.dumpyard.ui.common.KeyStatusBanner
-import com.example.dumpyard.ui.common.MonogramBadge
 import com.example.dumpyard.ui.common.PlatformToggle
 import com.example.dumpyard.ui.common.SectionLabel
 import com.example.dumpyard.ui.common.SquareTileButton
-import com.example.dumpyard.ui.common.StatusDot
 import com.example.dumpyard.ui.theme.Accent
 import com.example.dumpyard.ui.theme.BgPage
 import com.example.dumpyard.ui.theme.BgRaised
 import com.example.dumpyard.ui.theme.Hairline
 import com.example.dumpyard.ui.theme.MonoFont
+import com.example.dumpyard.ui.theme.Negative
 import com.example.dumpyard.ui.theme.OnAccent
 import com.example.dumpyard.ui.theme.Positive
 import com.example.dumpyard.ui.theme.TextMuted
@@ -72,7 +70,6 @@ import org.koin.androidx.compose.koinViewModel
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    clipCount: Int,
     onBack: () -> Unit,
     onReplaceKey: () -> Unit,
     viewModel: SettingsViewModel = koinViewModel(),
@@ -102,12 +99,12 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+                .imePadding(),
         ) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -121,24 +118,13 @@ fun SettingsScreen(
                 )
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                MonogramBadge(label = "dY", size = 56.dp, cornerRadius = 16.dp, fontSize = 18.sp)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Local workspace",
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-                        color = TextPrimary,
-                    )
-                    Text(
-                        text = "$clipCount preview clips · Stored on this phone",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary,
-                    )
-                }
-            }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel("Gemini")
@@ -148,20 +134,11 @@ fun SettingsScreen(
                         supportingText = if (maskedKey != null) "Stored in Android Keystore" else "No key stored",
                         onClick = { expandKeyControls = !expandKeyControls },
                         trailing = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                StatusDot(
-                                    color = if (maskedKey != null) Positive else TextMuted,
-                                    size = 7.dp,
-                                )
-                                Text(
-                                    text = compactKeyMask,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextMuted,
-                                )
-                            }
+                            Text(
+                                text = compactKeyMask,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (maskedKey != null) Positive else TextMuted,
+                            )
                         },
                     )
                     AnimatedVisibility(visible = expandKeyControls) {
@@ -232,7 +209,10 @@ fun SettingsScreen(
                     GroupedRow(
                         label = "Model",
                         showDivider = true,
-                        onClick = { expandModelPicker = !expandModelPicker },
+                        onClick = {
+                            expandModelPicker = !expandModelPicker
+                            if (expandModelPicker) viewModel.resetModelDraft()
+                        },
                         trailing = {
                             Text(
                                 text = savedModel,
@@ -284,6 +264,7 @@ fun SettingsScreen(
                                         onValueChange = viewModel::onModelInputChanged,
                                         modifier = Modifier.weight(1f),
                                         singleLine = true,
+                                        isError = state.modelError != null,
                                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                         keyboardActions = KeyboardActions(onDone = { viewModel.saveModelInput() }),
                                         textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -295,6 +276,8 @@ fun SettingsScreen(
                                             unfocusedContainerColor = BgRaised,
                                             focusedBorderColor = Accent,
                                             unfocusedBorderColor = Hairline,
+                                            errorBorderColor = Negative,
+                                            errorContainerColor = BgRaised,
                                         ),
                                         shape = RoundedCornerShape(12.dp),
                                     )
@@ -311,18 +294,19 @@ fun SettingsScreen(
                                         Text("Save", style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
+                                state.modelError?.let { err ->
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Negative,
+                                    )
+                                }
                                 state.modelSavedNotice?.let { notice ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        StatusDot(color = Positive, size = 6.dp)
-                                        Text(
-                                            text = notice,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary,
-                                        )
-                                    }
+                                    Text(
+                                        text = notice,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Positive,
+                                    )
                                 }
                             }
                         }
@@ -413,6 +397,7 @@ fun SettingsScreen(
                     )
                     AppIcon(kind = AppIconKind.ExternalLink, tint = TextMuted, size = 14.dp)
                 }
+            }
             }
         }
     }

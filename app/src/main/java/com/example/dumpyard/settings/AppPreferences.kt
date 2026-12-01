@@ -43,7 +43,14 @@ class AppPreferences(
         _maskedKeyTail.value = null
     }
 
-    fun readKeyForRequest(): String? = keyVault.readKeyForRequest()
+    fun readKeyForRequest(): String? {
+        val secret = keyVault.readKeyForRequest()
+        if (secret == null && (_hasKey.value || _maskedKeyTail.value != null)) {
+            _hasKey.value = keyVault.hasKey()
+            _maskedKeyTail.value = null
+        }
+        return secret
+    }
 
     fun setModelName(rawModel: String): String {
         val normalized = sanitizeModelName(rawModel)
@@ -67,5 +74,8 @@ class AppPreferences(
 
 internal fun sanitizeModelName(rawModel: String?): String {
     val trimmed = rawModel.orEmpty().trim().removePrefix("models/")
-    return trimmed.ifEmpty { AppPreferences.DEFAULT_MODEL }
+    if (trimmed.isEmpty() || trimmed.any { it.code !in 0x21..0x7E }) {
+        return AppPreferences.DEFAULT_MODEL
+    }
+    return trimmed
 }

@@ -1,11 +1,21 @@
 package com.example.dumpyard.ui.home
 
 import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +38,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -50,17 +61,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -71,21 +87,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.dumpyard.library.ANALYZING_DOT_COLOR
 import com.example.dumpyard.library.ClipLinkStatus
 import com.example.dumpyard.library.LibraryCategory
 import com.example.dumpyard.library.SavedClip
-import com.example.dumpyard.library.dotColor
 import com.example.dumpyard.library.parseClipLink
+import com.example.dumpyard.library.searchClips
 import com.example.dumpyard.library.statusText
 import com.example.dumpyard.ui.common.AccentPrimaryButton
 import com.example.dumpyard.ui.common.AppIcon
 import com.example.dumpyard.ui.common.AppIconKind
 import com.example.dumpyard.ui.common.DumpYardSnackbar
-import com.example.dumpyard.ui.common.MonogramBadge
 import com.example.dumpyard.ui.common.SectionLabel
 import com.example.dumpyard.ui.common.SquareTileButton
-import com.example.dumpyard.ui.common.StatusDot
 import com.example.dumpyard.ui.common.tactilePress
 import com.example.dumpyard.ui.theme.Accent
 import com.example.dumpyard.ui.theme.BgCard
@@ -94,10 +107,15 @@ import com.example.dumpyard.ui.theme.BgPage
 import com.example.dumpyard.ui.theme.BgRaised
 import com.example.dumpyard.ui.theme.Hairline
 import com.example.dumpyard.ui.theme.HairlineStrong
+import com.example.dumpyard.ui.theme.LocalReducedMotion
+import com.example.dumpyard.ui.theme.Negative
 import com.example.dumpyard.ui.theme.OnAccent
+import com.example.dumpyard.ui.theme.Positive
 import com.example.dumpyard.ui.theme.TextMuted
 import com.example.dumpyard.ui.theme.TextPrimary
 import com.example.dumpyard.ui.theme.TextSecondary
+
+private val EaseOutUi = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,17 +123,46 @@ fun HomeScreen(
     clips: List<SavedClip>,
     snackbarHostState: SnackbarHostState,
     onOpenSettings: () -> Unit,
-    onOpenSearch: () -> Unit,
     onOpenAsk: (String?) -> Unit,
     onAddClipLink: (String) -> Unit,
     onRemoveClip: (SavedClip) -> Unit,
 ) {
-    var selectedCategory by remember { mutableStateOf<LibraryCategory?>(null) }
-    var showAddSheet by remember { mutableStateOf(false) }
-    var inspectingClip by remember { mutableStateOf<SavedClip?>(null) }
+    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedCategory = remember(selectedCategoryName) {
+        selectedCategoryName?.let { name -> LibraryCategory.entries.firstOrNull { it.name == name } }
+    }
+    val selectCategory: (LibraryCategory?) -> Unit = { cat -> selectedCategoryName = cat?.name }
+    var isSearchActive by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var inspectingClipId by rememberSaveable { mutableStateOf<String?>(null) }
+    val inspectingClip = remember(clips, inspectingClipId) {
+        inspectingClipId?.let { id -> clips.firstOrNull { it.id == id } }
+    }
 
-    val filteredClips = remember(clips, selectedCategory) {
-        if (selectedCategory == null) clips else clips.filter { it.category == selectedCategory }
+    val searchFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val reducedMotion = LocalReducedMotion.current
+
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            searchFocusRequester.requestFocus()
+        }
+    }
+
+    BackHandler(enabled = isSearchActive) {
+        searchQuery = ""
+        isSearchActive = false
+        focusManager.clearFocus()
+    }
+
+    val filteredClips = remember(clips, selectedCategory, searchQuery) {
+        val byCategory = if (selectedCategory == null) clips else clips.filter { it.category == selectedCategory }
+        if (searchQuery.isBlank()) {
+            byCategory
+        } else {
+            searchClips(byCategory, searchQuery).map { it.clip }
+        }
     }
 
     val categoryCounts = remember(clips) {
@@ -131,6 +178,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(top = 14.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -138,72 +186,195 @@ fun HomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                AnimatedVisibility(
+                    visible = !isSearchActive,
+                    enter = if (reducedMotion) {
+                        fadeIn(tween(120))
+                    } else {
+                        expandHorizontally(tween(220, easing = EaseOutUi), expandFrom = Alignment.Start) +
+                            slideInHorizontally(tween(220, easing = EaseOutUi)) { -it / 2 } +
+                            fadeIn(tween(200, easing = EaseOutUi))
+                    },
+                    exit = if (reducedMotion) {
+                        fadeOut(tween(100))
+                    } else {
+                        shrinkHorizontally(tween(200, easing = EaseOutUi), shrinkTowards = Alignment.Start) +
+                            slideOutHorizontally(tween(200, easing = EaseOutUi)) { -it / 2 } +
+                            fadeOut(tween(150, easing = EaseOutUi))
+                    },
                 ) {
-                    MonogramBadge(label = "dY", size = 38.dp, cornerRadius = 11.dp, fontSize = 14.sp)
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "dumpYard",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = TextPrimary,
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = BgRaised,
-                                border = BorderStroke(1.dp, Hairline),
+                    Row {
+                        SquareTileButton(onClick = onOpenSettings, contentDescription = "Settings") {
+                            AppIcon(kind = AppIconKind.Settings, tint = TextPrimary)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                }
+
+                val searchInteraction = remember { MutableInteractionSource() }
+                val searchBorderColor by animateColorAsState(
+                    targetValue = when {
+                        isSearchActive && searchQuery.isNotEmpty() -> Accent
+                        isSearchActive -> HairlineStrong
+                        else -> Hairline
+                    },
+                    animationSpec = tween(160, easing = EaseOutUi),
+                    label = "searchBorderColor",
+                )
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .let { mod ->
+                            if (!isSearchActive) {
+                                mod
+                                    .tactilePress(searchInteraction)
+                                    .clickable(
+                                        interactionSource = searchInteraction,
+                                        indication = LocalIndication.current,
+                                        role = Role.Button,
+                                    ) { isSearchActive = true }
+                            } else {
+                                mod
+                            }
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                    color = BgRaised,
+                    border = BorderStroke(1.dp, searchBorderColor),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isSearchActive) 4.dp else 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (isSearchActive) 4.dp else 10.dp),
+                    ) {
+                        if (!isSearchActive) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                AppIcon(kind = AppIconKind.Search, tint = TextMuted)
                                 Text(
-                                    text = "Preview",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    text = "Search",
+                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                                     color = TextMuted,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    maxLines = 1,
                                 )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clickable(role = Role.Button) {
+                                        searchQuery = ""
+                                        isSearchActive = false
+                                        focusManager.clearFocus()
+                                    }
+                                    .semantics { contentDescription = "Close search" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AppIcon(kind = AppIconKind.Back, tint = TextPrimary)
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(searchFocusRequester)
+                                    .semantics { contentDescription = "Search input" },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = { focusManager.clearFocus() },
+                                ),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    lineHeight = 20.sp,
+                                    color = TextPrimary,
+                                ),
+                                cursorBrush = SolidColor(Accent),
+                                decorationBox = { inner ->
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search titles, summaries, tools...",
+                                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                                            color = TextMuted,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    inner()
+                                },
+                            )
+                            if (searchQuery.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clickable(role = Role.Button) { searchQuery = "" }
+                                        .semantics { contentDescription = "Clear search" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AppIcon(kind = AppIconKind.Close, tint = TextMuted, size = 16.dp)
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(10.dp))
                             }
                         }
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SquareTileButton(onClick = onOpenSearch, contentDescription = "Search saved notes") {
-                        AppIcon(kind = AppIconKind.Search, tint = TextPrimary)
-                    }
-                    SquareTileButton(onClick = onOpenSettings, contentDescription = "Settings") {
-                        AppIcon(kind = AppIconKind.Settings, tint = TextPrimary)
+                AnimatedVisibility(
+                    visible = !isSearchActive,
+                    enter = if (reducedMotion) {
+                        fadeIn(tween(120))
+                    } else {
+                        expandHorizontally(tween(220, easing = EaseOutUi), expandFrom = Alignment.End) +
+                            slideInHorizontally(tween(220, easing = EaseOutUi)) { it / 2 } +
+                            fadeIn(tween(200, easing = EaseOutUi))
+                    },
+                    exit = if (reducedMotion) {
+                        fadeOut(tween(100))
+                    } else {
+                        shrinkHorizontally(tween(200, easing = EaseOutUi), shrinkTowards = Alignment.End) +
+                            slideOutHorizontally(tween(200, easing = EaseOutUi)) { it / 2 } +
+                            fadeOut(tween(150, easing = EaseOutUi))
+                    },
+                ) {
+                    Row {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        SquareTileButton(
+                            onClick = { showAddSheet = true },
+                            accent = true,
+                            contentDescription = "Add Reel or Short",
+                        ) {
+                            AppIcon(kind = AppIconKind.Add, tint = OnAccent)
+                        }
                     }
                 }
             }
 
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item {
                     CategoryChip(
                         label = "All",
                         count = clips.size,
-                        dotColor = null,
                         selected = selectedCategory == null,
-                        onClick = { selectedCategory = null },
+                        onClick = { selectCategory(null) },
                     )
                 }
                 items(LibraryCategory.entries) { category ->
                     CategoryChip(
                         label = category.label,
                         count = categoryCounts[category] ?: 0,
-                        dotColor = category.dotColor,
                         selected = selectedCategory == category,
                         onClick = {
-                            selectedCategory = if (selectedCategory == category) null else category
+                            selectCategory(if (selectedCategory == category) null else category)
                         },
                     )
                 }
@@ -212,12 +383,17 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SectionLabel(
-                    text = if (selectedCategory == null) "Recent (${filteredClips.size})" else "${selectedCategory?.label} (${filteredClips.size})",
-                )
+                val activeQuery = searchQuery.trim()
+                val sectionTitle = when {
+                    activeQuery.isNotEmpty() && selectedCategory != null -> "${selectedCategory.label} · Matches (${filteredClips.size})"
+                    activeQuery.isNotEmpty() -> "Matches (${filteredClips.size})"
+                    selectedCategory != null -> "${selectedCategory.label} (${filteredClips.size})"
+                    else -> "Recent (${filteredClips.size})"
+                }
+                SectionLabel(text = sectionTitle)
 
                 AnimatedContent(
                     targetState = filteredClips,
@@ -236,23 +412,41 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    text = if (selectedCategory != null) {
-                                        "No ${selectedCategory?.label} clips yet"
-                                    } else {
-                                        "Your library is empty"
+                                    text = when {
+                                        activeQuery.isNotEmpty() -> "No exact word match for \"$activeQuery\"."
+                                        selectedCategory != null -> "No ${selectedCategory.label} clips yet"
+                                        else -> "Your library is empty"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                 )
                                 Text(
-                                    text = "Add a public Instagram Reel or YouTube Short link to preview how clips are organized.",
+                                    text = if (activeQuery.isNotEmpty()) {
+                                        "Try another keyword across titles, summaries, and tools, or ask AI directly."
+                                    } else {
+                                        "Add a public Instagram Reel or YouTube Short link to preview how clips are organized."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (activeQuery.isNotEmpty()) {
+                                        OutlinedButton(
+                                            onClick = { searchQuery = "" },
+                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, Hairline),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = BgRaised,
+                                                contentColor = TextPrimary,
+                                            ),
+                                        ) {
+                                            Text("Clear search", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
                                     if (selectedCategory != null) {
                                         OutlinedButton(
-                                            onClick = { selectedCategory = null },
+                                            onClick = { selectCategory(null) },
                                             modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                                             shape = RoundedCornerShape(10.dp),
                                             border = BorderStroke(1.dp, Hairline),
@@ -265,7 +459,9 @@ fun HomeScreen(
                                         }
                                     }
                                     Surface(
-                                        onClick = { showAddSheet = true },
+                                        onClick = {
+                                            if (activeQuery.isNotEmpty()) onOpenAsk(activeQuery) else showAddSheet = true
+                                        },
                                         modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                                         shape = RoundedCornerShape(10.dp),
                                         color = Accent,
@@ -275,7 +471,7 @@ fun HomeScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = "Add link",
+                                                text = if (activeQuery.isNotEmpty()) "Ask AI" else "Add link",
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = OnAccent,
                                             )
@@ -314,7 +510,7 @@ fun HomeScreen(
                                         colClips.forEach { clip ->
                                             MasonryClipCard(
                                                 clip = clip,
-                                                onClick = { inspectingClip = clip },
+                                                onClick = { inspectingClipId = clip.id },
                                             )
                                         }
                                     }
@@ -341,7 +537,7 @@ fun HomeScreen(
                     ),
                 )
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(horizontal = 12.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -351,65 +547,30 @@ fun HomeScreen(
                 SnackbarHost(hostState = snackbarHostState) { data ->
                     DumpYardSnackbar(snackbarData = data)
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                val askInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = { onOpenAsk(searchQuery.trim().ifEmpty { null }) },
+                    interactionSource = askInteraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .tactilePress(askInteraction),
+                    shape = RoundedCornerShape(16.dp),
+                    color = BgCardElevated,
+                    border = BorderStroke(1.dp, HairlineStrong),
                 ) {
-                    val askInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        onClick = { onOpenAsk(null) },
-                        interactionSource = askInteraction,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 52.dp)
-                            .tactilePress(askInteraction),
-                        shape = RoundedCornerShape(16.dp),
-                        color = BgCardElevated,
-                        border = BorderStroke(1.dp, HairlineStrong),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            AppIcon(kind = AppIconKind.ChatBubble, tint = Accent)
-                            Text(
-                                text = "Ask AI about saved...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-
-                    val addInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        onClick = { showAddSheet = true },
-                        interactionSource = addInteraction,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 56.dp, minHeight = 52.dp)
-                            .tactilePress(addInteraction)
-                            .semantics {
-                                contentDescription = "Add Reel or Short"
-                                role = Role.Button
-                            },
-                        shape = RoundedCornerShape(16.dp),
-                        color = Accent,
-                        contentColor = OnAccent,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            AppIcon(kind = AppIconKind.Add, tint = OnAccent)
-                            Text(
-                                text = "Add",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = OnAccent,
-                            )
-                        }
+                        AppIcon(kind = AppIconKind.ChatBubble, tint = Accent)
+                        Text(
+                            text = "Ask AI about saved...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -419,6 +580,7 @@ fun HomeScreen(
             AddReelModalSheet(
                 onDismiss = { showAddSheet = false },
                 onSaveAndAnalyze = { url ->
+                    selectCategory(null)
                     onAddClipLink(url)
                     showAddSheet = false
                 },
@@ -428,14 +590,14 @@ fun HomeScreen(
         inspectingClip?.let { clip ->
             ClipDetailModalSheet(
                 clip = clip,
-                onDismiss = { inspectingClip = null },
+                onDismiss = { inspectingClipId = null },
                 onAskAbout = {
                     val prompt = clip.title
-                    inspectingClip = null
+                    inspectingClipId = null
                     onOpenAsk(prompt)
                 },
                 onRemove = {
-                    inspectingClip = null
+                    inspectingClipId = null
                     onRemoveClip(clip)
                 },
             )
@@ -447,7 +609,6 @@ fun HomeScreen(
 private fun CategoryChip(
     label: String,
     count: Int,
-    dotColor: Color?,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -467,12 +628,6 @@ private fun CategoryChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (dotColor != null) {
-                StatusDot(
-                    color = if (selected) OnAccent.copy(alpha = 0.72f) else dotColor,
-                    size = 7.dp,
-                )
-            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
@@ -521,18 +676,10 @@ private fun MasonryClipCard(
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    val dotTint = if (clip.isAnalyzing) {
-                        ANALYZING_DOT_COLOR
-                    } else {
-                        clip.category?.dotColor ?: TextMuted
-                    }
-                    StatusDot(color = dotTint, size = 7.dp)
+                val tagLabel = if (clip.isAnalyzing) "Queued (Phase 2)" else clip.category?.label.orEmpty()
+                if (tagLabel.isNotEmpty()) {
                     Text(
-                        text = if (clip.isAnalyzing) "Queued (Phase 2)" else clip.category?.label.orEmpty(),
+                        text = tagLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = if (clip.isAnalyzing) Accent else TextMuted,
                     )
@@ -557,13 +704,8 @@ private fun AddReelModalSheet(
     val haptics = LocalHapticFeedback.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val clipboardUrl = remember {
-        val cm = context.getSystemService(ClipboardManager::class.java)
-        val raw = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
-        raw?.takeIf { parseClipLink(it) is ClipLinkStatus.Ready }
-    }
-
-    var urlInput by remember { mutableStateOf("") }
+    var urlInput by rememberSaveable { mutableStateOf("") }
+    var pasteNotice by remember { mutableStateOf<String?>(null) }
     val status = parseClipLink(urlInput)
 
     ModalBottomSheet(
@@ -581,7 +723,7 @@ private fun AddReelModalSheet(
                 .fillMaxWidth()
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 12.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -591,32 +733,6 @@ private fun AddReelModalSheet(
                 color = TextPrimary,
             )
 
-            clipboardUrl?.let { detected ->
-                if (urlInput.isBlank()) {
-                    Surface(
-                        onClick = { urlInput = detected },
-                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = BgRaised,
-                        border = BorderStroke(1.dp, Accent.copy(alpha = 0.5f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            StatusDot(color = Accent, size = 7.dp)
-                            Text(
-                                text = "Use copied link: $detected",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextPrimary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -624,7 +740,11 @@ private fun AddReelModalSheet(
                     .background(BgRaised, RoundedCornerShape(12.dp))
                     .border(
                         width = 1.dp,
-                        color = if (status is ClipLinkStatus.Unsupported) Accent else HairlineStrong,
+                        color = when (status) {
+                            is ClipLinkStatus.Unsupported -> Negative
+                            is ClipLinkStatus.Ready -> Positive
+                            ClipLinkStatus.Empty -> HairlineStrong
+                        },
                         shape = RoundedCornerShape(12.dp),
                     )
                     .padding(start = 14.dp, end = 6.dp),
@@ -633,7 +753,10 @@ private fun AddReelModalSheet(
             ) {
                 BasicTextField(
                     value = urlInput,
-                    onValueChange = { urlInput = it },
+                    onValueChange = {
+                        urlInput = it
+                        pasteNotice = null
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .semantics { contentDescription = "Clip link input" },
@@ -668,7 +791,10 @@ private fun AddReelModalSheet(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .clickable(role = Role.Button) { urlInput = "" }
+                            .clickable(role = Role.Button) {
+                                urlInput = ""
+                                pasteNotice = null
+                            }
                             .semantics { contentDescription = "Clear link" },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -679,7 +805,12 @@ private fun AddReelModalSheet(
                         onClick = {
                             val cm = context.getSystemService(ClipboardManager::class.java)
                             val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                            if (!text.isNullOrBlank()) urlInput = text.trim()
+                            if (!text.isNullOrBlank()) {
+                                urlInput = text.trim()
+                                pasteNotice = null
+                            } else {
+                                pasteNotice = "Clipboard has no text link to paste."
+                            }
                         },
                         modifier = Modifier.defaultMinSize(minHeight = 40.dp),
                         shape = RoundedCornerShape(8.dp),
@@ -700,17 +831,16 @@ private fun AddReelModalSheet(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                StatusDot(color = status.dotColor(), size = 8.dp)
-                Text(
-                    text = status.statusText(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (status is ClipLinkStatus.Ready) TextPrimary else TextSecondary,
-                )
-            }
+            Text(
+                text = if (pasteNotice != null && status is ClipLinkStatus.Empty) pasteNotice!! else status.statusText(),
+                style = MaterialTheme.typography.bodySmall,
+                color = when {
+                    pasteNotice != null && status is ClipLinkStatus.Empty -> Accent
+                    status is ClipLinkStatus.Ready -> Positive
+                    status is ClipLinkStatus.Unsupported -> Negative
+                    else -> TextSecondary
+                },
+            )
 
             Text(
                 text = "Validates the public link now and queues a preview card. Automated video download and Gemini extraction ship in Phase 2.",
@@ -740,11 +870,11 @@ private fun AddReelModalSheet(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun ClipDetailModalSheet(
+internal fun ClipDetailModalSheet(
     clip: SavedClip,
     onDismiss: () -> Unit,
     onAskAbout: () -> Unit,
-    onRemove: () -> Unit,
+    onRemove: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -763,7 +893,7 @@ private fun ClipDetailModalSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 12.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -771,10 +901,6 @@ private fun ClipDetailModalSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                StatusDot(
-                    color = if (clip.isAnalyzing) ANALYZING_DOT_COLOR else clip.category?.dotColor ?: TextMuted,
-                    size = 8.dp,
-                )
                 Text(
                     text = clip.category?.label ?: if (clip.isAnalyzing) "Queued clip" else clip.kind.label,
                     style = MaterialTheme.typography.labelLarge,
@@ -836,7 +962,11 @@ private fun ClipDetailModalSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            StatusDot(color = Accent, size = 6.dp, modifier = Modifier.padding(top = 7.dp))
+                            Text(
+                                text = "–",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                            )
                             Text(
                                 text = action,
                                 style = MaterialTheme.typography.bodySmall,
@@ -860,20 +990,22 @@ private fun ClipDetailModalSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(
-                    onClick = onRemove,
-                    modifier = Modifier.defaultMinSize(minHeight = 50.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Hairline),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = BgRaised,
-                        contentColor = TextPrimary,
-                    ),
-                ) {
-                    AppIcon(kind = AppIconKind.Trash, tint = TextSecondary, size = 16.dp)
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text("Remove", style = MaterialTheme.typography.labelLarge)
+                onRemove?.let { remove ->
+                    OutlinedButton(
+                        onClick = remove,
+                        modifier = Modifier.defaultMinSize(minHeight = 50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Hairline),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = BgRaised,
+                            contentColor = TextPrimary,
+                        ),
+                    ) {
+                        AppIcon(kind = AppIconKind.Trash, tint = TextSecondary, size = 16.dp)
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("Remove", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
 
                 Box(modifier = Modifier.weight(1f)) {

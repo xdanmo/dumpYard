@@ -1,0 +1,336 @@
+package com.example.dumpyard
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.test.espresso.Espresso
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.example.dumpyard.ai.GeminiKeyTester
+import com.example.dumpyard.ai.HttpOutcome
+import com.example.dumpyard.library.LibraryViewModel
+import com.example.dumpyard.settings.AppPreferences
+import com.example.dumpyard.settings.KeyVault
+import com.example.dumpyard.ui.navigation.DumpYardNavHost
+import com.example.dumpyard.ui.settings.SettingsViewModel
+import com.example.dumpyard.ui.setup.SetupViewModel
+import com.example.dumpyard.ui.theme.DumpYardTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Full end-to-end instrumentation tests covering real AndroidKeyStore encryption,
+ * AppPreferences persistence, Setup/Replace key flows, Home filtering/add/remove+undo,
+ * Search + Clear + Clip Detail, Ask AI + follow-ups, and Settings validation.
+ */
+@RunWith(AndroidJUnit4::class)
+class EndToEndFlowTest {
+
+    @get:Rule
+    val rule = createAndroidComposeRule<androidx.activity.ComponentActivity>()
+
+    private lateinit var context: Context
+    private lateinit var keyVault: KeyVault
+    private lateinit var preferences: AppPreferences
+
+    @Before
+    fun setUp() {
+        context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.getSharedPreferences(KeyVault.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences(AppPreferences.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        keyVault = KeyVault(context)
+        preferences = AppPreferences(context, keyVault)
+    }
+
+    @Test
+    fun keyVaultAndPreferencesPersistAndRecoverFromCorruption() {
+        assertFalse(preferences.hasKey.value)
+        assertNull(preferences.maskedKeyTail.value)
+        assertNull(preferences.readKeyForRequest())
+
+        preferences.saveApiKey("  AIzaSyDemoKeyValue9fK2  ")
+        assertTrue(preferences.hasKey.value)
+        assertEquals("••••••••••••9fK2", preferences.maskedKeyTail.value)
+        assertEquals("AIzaSyDemoKeyValue9fK2", preferences.readKeyForRequest())
+
+        // Simulate corrupted ciphertext on disk; readKeyForRequest must resync preferences cleanly.
+        context.getSharedPreferences(KeyVault.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("ct", "bm90LXZhbGlkLWNpcGhlcnRleHQ=")
+            .commit()
+        assertNull(preferences.readKeyForRequest())
+        assertFalse(preferences.hasKey.value)
+        assertNull(preferences.maskedKeyTail.value)
+
+        // Verify Wi-Fi toggle and model persistence survive re-instantiation
+        preferences.setWifiOnlyDownloads(false)
+        assertEquals("gemini-3.8-flash", preferences.setModelName("models/gemini-3.8-flash"))
+        val reloaded = AppPreferences(context, keyVault)
+        assertFalse(reloaded.wifiOnlyDownloads.value)
+        assertEquals("gemini-3.8-flash", reloaded.modelName.value)
+    }
+
+    @Test
+    fun setupRejectsEmptyAndMalformedKeysAndAcceptsVerifiedKey() {
+        val mockTester = GeminiKeyTester { _, _, _, key ->
+            if (key == "AIzaSyValidE2EKey9fK2") {
+                HttpOutcome(200, """{"candidates":[]}""")
+            } else {
+                HttpOutcome(401, """{"error":{"message":"Unauthorized key"}}""")
+            }
+        }
+        val setupVm = SetupViewModel(preferences, mockTester)
+        var completed = false
+
+        rule.setContent {
+            DumpYardTheme {
+                com.example.dumpyard.ui.setup.SetupScreen(
+                    isReplaceMode = false,
+                    onCompleted = { completed = true },
+                    viewModel = setupVm,
+                )
+            }
+        }
+
+        // Empty test key validation
+        rule.onNodeWithText("Test key").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Paste your Gemini API key first.").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Paste your Gemini API key first.").assertIsDisplayed()
+
+        // Invalid whitespace key format
+        rule.onNode(hasSetTextAction()).performTextInput("bad key spaces")
+        rule.onNodeWithText("Continue").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("API keys cannot contain spaces, line breaks, or special characters.").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("API keys cannot contain spaces, line breaks, or special characters.").assertIsDisplayed()
+
+        // Unauthorized remote response (401)
+        rule.onNode(hasSetTextAction()).performTextClearance()
+        rule.onNode(hasSetTextAction()).performTextInput("wrong-key")
+        rule.onNodeWithText("Test key").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Invalid key").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Verified valid key -> saves encrypted in Keystore -> clears input -> completes callback
+        rule.onNode(hasSetTextAction()).performTextClearance()
+        rule.onNode(hasSetTextAction()).performTextInput("AIzaSyValidE2EKey9fK2")
+        rule.onNodeWithText("Test key").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Verified").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Continue").performClick()
+        rule.waitUntil(3000) { completed }
+        assertTrue(preferences.hasKey.value)
+        assertEquals("••••••••••••9fK2", preferences.maskedKeyTail.value)
+        assertTrue(setupVm.uiState.value.keyInput.isEmpty())
+    }
+
+    @Test
+    fun settingsSavedKeyTestAndStaleBannerClearWorks() {
+        preferences.saveApiKey("AIzaSyFirstKey0001")
+        val mockTester = GeminiKeyTester { _, _, _, key ->
+            if (key == "AIzaSyFirstKey0001") HttpOutcome(200, "{}") else HttpOutcome(401, "{}")
+        }
+        val settingsVm = SettingsViewModel(preferences, mockTester)
+
+        rule.setContent {
+            DumpYardTheme {
+                com.example.dumpyard.ui.settings.SettingsScreen(
+                    onBack = {},
+                    onReplaceKey = {},
+                    viewModel = settingsVm,
+                )
+            }
+        }
+
+        rule.onNodeWithText("API key").performClick()
+        rule.onNodeWithText("Test key").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Key verified").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Replacing stored key must clear stale verification banner automatically
+        preferences.saveApiKey("AIzaSyReplaced9999")
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Key verified").fetchSemanticsNodes().isEmpty()
+        }
+        rule.onNodeWithText("••••9999").assertIsDisplayed()
+    }
+
+    @Test
+    fun homeAddFilterDetailUndoSearchAskAndSettingsFlowsWorkEndToEnd() {
+        preferences.saveApiKey("AIzaSyEndToEndKey9fK2")
+        val libraryVm = LibraryViewModel()
+
+        rule.setContent {
+            DumpYardTheme {
+                DumpYardNavHost(preferences = preferences, libraryViewModel = libraryVm)
+            }
+        }
+
+        // 1. Starts directly on Home when key exists
+        rule.onNodeWithText("Recent (7)").assertIsDisplayed()
+
+        // 2. Category filtering & toggle back
+        rule.onAllNodesWithText("Recipes").onFirst().performClick()
+        rule.onNodeWithText("Recipes (1)").assertIsDisplayed()
+        rule.onNodeWithText("Plan a week of meals in ten minutes").assertIsDisplayed()
+
+        // 3. Add Reel Modal Sheet: validation + adding resets filter so new queued item shows immediately
+        rule.onNodeWithContentDescription("Add Reel or Short").performClick()
+        rule.onNodeWithText("Add a Reel or Short").assertIsDisplayed()
+        rule.onNodeWithText("Save link").assertIsNotEnabled()
+
+        rule.onNodeWithContentDescription("Clip link input").performTextInput("https://evil.example/?next=instagram.com/reel/abc")
+        rule.onNodeWithText("Only public Instagram Reels or YouTube Shorts work").assertIsDisplayed()
+        rule.onNodeWithText("Save link").assertIsNotEnabled()
+
+        rule.onNodeWithContentDescription("Clear link").performClick()
+        rule.onNodeWithContentDescription("Clip link input").performTextInput("https://instagram.com/reel/EndToEnd1")
+        rule.onNodeWithText("Instagram Reel · Public link ready").assertIsDisplayed()
+        rule.onNodeWithText("Save link").assertIsEnabled()
+        rule.onNodeWithText("Save link").performClick()
+
+        // Filter auto-cleared to All so newly queued clip appears
+        rule.onNodeWithText("Recent (8)").assertIsDisplayed()
+        rule.onNodeWithText("Queued Reel").assertIsDisplayed()
+
+        // 4. Clip Detail -> Remove -> Undo restores item
+        rule.onNodeWithText("Queued Reel").performClick()
+        rule.onNodeWithText("Remove").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Recent (7)").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Undo").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Recent (8)").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Recent (8)").assertIsDisplayed()
+
+        // 5. Real-time Home Search: expands bar, pushes Settings & Add out, filters live, Ask AI handoff
+        val collapsedSearchWidth = rule.onNodeWithText("Search").fetchSemanticsNode().boundsInRoot.width
+        rule.onNodeWithText("Search").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithContentDescription("Settings").fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodesWithContentDescription("Add Reel or Short").fetchSemanticsNodes().isEmpty()
+        }
+        val expandedSearchWidth = rule.onNodeWithContentDescription("Search input").fetchSemanticsNode().boundsInRoot.width
+        assertTrue(expandedSearchWidth > collapsedSearchWidth)
+        rule.onNodeWithContentDescription("Search input").performTextInput("zzz_missing_term")
+        rule.onNodeWithText("Matches (0)").assertIsDisplayed()
+        rule.onNodeWithText("No exact word match for \"zzz_missing_term\".").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Clear search").performClick()
+        rule.onNodeWithText("Recent (8)").assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("Search input").performTextInput("background")
+        rule.onNodeWithText("Matches (2)").assertIsDisplayed()
+        rule.onNodeWithText("Free background remover for photos").performClick()
+        rule.onNodeWithText("Tools & apps").assertIsDisplayed()
+        rule.onNodeWithText("Ask AI about this").performClick()
+
+        // 6. Ask AI: follow-up buttons & source card inspection & composer send
+        rule.onNodeWithText("Ask AI").assertIsDisplayed()
+        rule.onNodeWithText("Show the link").performClick()
+        rule.onAllNodesWithText("Caption link points to the single-photo cutout tool; batch export requires the desktop alternative.", substring = true)
+            .onFirst()
+            .assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("Question input").performTextInput("morning habits")
+        rule.onNodeWithContentDescription("Send question").performClick()
+        rule.onNodeWithText("Five habits for a focused morning").assertIsDisplayed()
+
+        // Tapping cited SourceClipCard opens Clip Detail modal directly from Ask AI
+        rule.onNodeWithText("Five habits for a focused morning").performClick()
+        rule.onNodeWithText("Action items").assertIsDisplayed()
+        Espresso.pressBack()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Action items").fetchSemanticsNodes().isEmpty()
+        }
+        // Modal sheet dismissal MUST keep Ask AI open underneath!
+        rule.onNodeWithText("Ask AI").assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Matches (2)").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Closing inline Home Search restores Settings + Add buttons and full Recent (8)
+        rule.onNodeWithContentDescription("Close search").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithContentDescription("Settings").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithContentDescription("Add Reel or Short").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithText("Recent (8)").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Recent (8)").assertIsDisplayed()
+
+        // Open Settings and verify Local workspace section was removed
+        rule.onNodeWithContentDescription("Settings").performClick()
+        rule.onNodeWithText("Local workspace").assertDoesNotExist()
+        rule.onNodeWithText("Gemini").assertIsDisplayed()
+        rule.onNodeWithText("••••9fK2").assertIsDisplayed()
+
+        // Library rows surface Phase 2 notice
+        rule.onNodeWithText("Categories and tags").performScrollTo()
+        rule.onNodeWithText("Categories and tags").performClick()
+        rule.onNodeWithText("Custom tag management unlocks once local Room persistence arrives in Phase 2.").assertIsDisplayed()
+
+        rule.onNodeWithText("Model").performScrollTo()
+        rule.onNodeWithText("Model").performClick()
+        rule.onAllNodes(hasSetTextAction()).onFirst().performScrollTo()
+        rule.onAllNodes(hasSetTextAction()).onFirst().performTextClearance()
+        rule.onAllNodes(hasSetTextAction()).onFirst().performTextInput("bad model spaces")
+        rule.onNodeWithText("Save").performScrollTo()
+        rule.onNodeWithText("Save").performClick()
+        rule.onNodeWithText("Model name must be a non-empty identifier without spaces.").performScrollTo()
+        rule.onNodeWithText("Model name must be a non-empty identifier without spaces.").assertIsDisplayed()
+
+        rule.onNodeWithText("gemini-flash-latest").performScrollTo()
+        rule.onNodeWithText("gemini-flash-latest").performClick()
+        rule.onNodeWithText("Model updated to gemini-flash-latest.").performScrollTo()
+        rule.onNodeWithText("Model updated to gemini-flash-latest.").assertIsDisplayed()
+
+        rule.onNodeWithText("Download on Wi-Fi only").performScrollTo()
+        rule.onNodeWithText("Download on Wi-Fi only").performClick()
+        rule.onNode(isToggleable()).assertIsOff()
+        val persistedPrefs = AppPreferences(context, keyVault)
+        assertFalse(persistedPrefs.wifiOnlyDownloads.value)
+        assertEquals("gemini-flash-latest", persistedPrefs.modelName.value)
+
+        // Open Replace key and back safely
+        rule.onNodeWithText("API key").performScrollTo()
+        rule.onNodeWithText("API key").performClick()
+        rule.onNodeWithText("Test key").assertIsDisplayed()
+        rule.onNodeWithText("Replace key").performClick()
+        rule.onNodeWithText("Replace Gemini key").assertIsDisplayed()
+        Espresso.pressBack()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Settings").assertIsDisplayed()
+    }
+}

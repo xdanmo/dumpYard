@@ -36,14 +36,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -55,7 +60,7 @@ import com.example.dumpyard.ui.common.AppIcon
 import com.example.dumpyard.ui.common.AppIconKind
 import com.example.dumpyard.ui.common.SectionLabel
 import com.example.dumpyard.ui.common.SquareTileButton
-import com.example.dumpyard.ui.common.StatusDot
+import com.example.dumpyard.ui.home.ClipDetailModalSheet
 import com.example.dumpyard.ui.theme.Accent
 import com.example.dumpyard.ui.theme.BgCard
 import com.example.dumpyard.ui.theme.BgPage
@@ -89,6 +94,7 @@ fun AskScreen(
     onBack: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
     val scrollState = rememberScrollState()
     val turns = remember {
         mutableStateListOf<AskTurn>().apply {
@@ -100,24 +106,43 @@ fun AskScreen(
             }
         }
     }
-    var composerText by remember { mutableStateOf("") }
+    var composerText by rememberSaveable { mutableStateOf("") }
+    var inspectingClipId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingAutoScroll by remember { mutableStateOf(turns.isNotEmpty()) }
+    val inspectingClip = remember(clips, inspectingClipId) {
+        inspectingClipId?.let { id -> clips.firstOrNull { it.id == id } }
+    }
 
     fun submitQuestion(question: String) {
         val clean = question.trim()
         if (clean.isEmpty()) return
+        focusManager.clearFocus()
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val (reply, source) = answerFromLibrary(clips, clean)
-        val chips = if (source != null && source.alternatives.isNotEmpty() && !clean.contains("alternative", ignoreCase = true)) {
+        val (reply, source) = answerFromLibrary(
+            clips = clips,
+            question = clean,
+            contextClip = turns.lastOrNull()?.sourceClip,
+        )
+        val chips = if (source != null && source.alternatives.isNotEmpty() &&
+            !clean.contains("alternative", ignoreCase = true) &&
+            !clean.contains("link", ignoreCase = true)
+        ) {
             listOf("Show the link", "Alternatives")
         } else {
             emptyList()
         }
         turns.add(AskTurn(prompt = clean, answer = reply, sourceClip = source, suggestions = chips))
+        pendingAutoScroll = true
     }
 
-    LaunchedEffect(turns.size) {
-        if (turns.isNotEmpty()) {
-            scrollState.animateScrollTo(scrollState.maxValue)
+    LaunchedEffect(pendingAutoScroll, scrollState.maxValue) {
+        if (!pendingAutoScroll || turns.isEmpty()) return@LaunchedEffect
+        // Wait for layout/IME resize to commit updated maxValue before scrolling to the newest turn.
+        withFrameNanos { }
+        val target = scrollState.maxValue
+        scrollState.animateScrollTo(target)
+        if (scrollState.maxValue == target) {
+            pendingAutoScroll = false
         }
     }
 
@@ -133,33 +158,37 @@ fun AskScreen(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SquareTileButton(onClick = onBack, contentDescription = "Back") {
+                    AppIcon(kind = AppIconKind.Back, tint = TextPrimary)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Ask AI",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = "Answers come only from what you saved",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary,
+                    )
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SquareTileButton(onClick = onBack, contentDescription = "Back") {
-                        AppIcon(kind = AppIconKind.Back, tint = TextPrimary)
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Ask AI",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = TextPrimary,
-                        )
-                        Text(
-                            text = "Answers come only from what you saved",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary,
-                        )
-                    }
-                }
 
                 if (turns.isEmpty()) {
                     Surface(
@@ -244,7 +273,10 @@ fun AskScreen(
                         )
 
                         turn.sourceClip?.let { source ->
-                            SourceClipCard(clip = source)
+                            SourceClipCard(
+                                clip = source,
+                                onClick = { inspectingClipId = source.id },
+                            )
                         }
 
                         if (turn.suggestions.isNotEmpty()) {
@@ -281,7 +313,7 @@ fun AskScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 16.dp)
                     .defaultMinSize(minHeight = 52.dp)
                     .background(BgRaised, RoundedCornerShape(14.dp))
                     .border(
@@ -332,7 +364,12 @@ fun AskScreen(
                         submitQuestion(sent)
                     },
                     enabled = canSend,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .semantics {
+                            contentDescription = "Send question"
+                            role = Role.Button
+                        },
                     shape = RoundedCornerShape(10.dp),
                     color = if (canSend) Accent else BgCard,
                 ) {
@@ -346,11 +383,26 @@ fun AskScreen(
             }
         }
     }
+
+    inspectingClip?.let { clip ->
+        ClipDetailModalSheet(
+            clip = clip,
+            onDismiss = { inspectingClipId = null },
+            onAskAbout = {
+                inspectingClipId = null
+                submitQuestion(clip.title)
+            },
+        )
+    }
 }
 
 @Composable
-private fun SourceClipCard(clip: SavedClip) {
+private fun SourceClipCard(
+    clip: SavedClip,
+    onClick: () -> Unit,
+) {
     Surface(
+        onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = BgCard,
@@ -390,10 +442,9 @@ private fun SourceClipCard(clip: SavedClip) {
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     clip.category?.let { cat ->
-                        StatusDot(color = cat.dotColor, size = 7.dp)
                         Text(
                             text = cat.label,
                             style = MaterialTheme.typography.labelMedium,
@@ -401,7 +452,7 @@ private fun SourceClipCard(clip: SavedClip) {
                         )
                     }
                     Text(
-                        text = clip.timeLabel,
+                        text = if (clip.category != null) "· ${clip.timeLabel}" else clip.timeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted,
                     )

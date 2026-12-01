@@ -59,7 +59,6 @@ import com.example.dumpyard.ui.common.KeyStatusBanner
 import com.example.dumpyard.ui.common.MonogramBadge
 import com.example.dumpyard.ui.common.Panel
 import com.example.dumpyard.ui.common.SquareTileButton
-import com.example.dumpyard.ui.common.StatusDot
 import com.example.dumpyard.ui.theme.Accent
 import com.example.dumpyard.ui.theme.BgCard
 import com.example.dumpyard.ui.theme.BgPage
@@ -105,7 +104,7 @@ fun SetupScreen(
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 12.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             if (isReplaceMode && onCancelReplace != null) {
@@ -158,11 +157,10 @@ fun SetupScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (state.verifiedKey != null) {
-                            StatusDot(color = Positive)
                             Text(
                                 text = "Verified",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TextPrimary,
+                                color = Positive,
                             )
                         } else {
                             Text(
@@ -215,7 +213,11 @@ fun SetupScreen(
                                     onClick = {
                                         val cm = context.getSystemService(ClipboardManager::class.java)
                                         val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                                        if (!pasted.isNullOrBlank()) viewModel.onKeyChanged(pasted.trim())
+                                        if (!pasted.isNullOrBlank()) {
+                                            viewModel.onKeyChanged(pasted.trim())
+                                        } else {
+                                            viewModel.onClipboardEmpty()
+                                        }
                                     },
                                     shape = RoundedCornerShape(8.dp),
                                     color = BgCard,

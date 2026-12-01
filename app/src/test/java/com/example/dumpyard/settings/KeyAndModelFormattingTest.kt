@@ -1,6 +1,9 @@
 package com.example.dumpyard.settings
 
+import com.example.dumpyard.ai.validateModelName
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class KeyAndModelFormattingTest {
@@ -13,9 +16,19 @@ class KeyAndModelFormattingTest {
     }
 
     @Test
-    fun `sanitizeModelName trims prefix and falls back to default when blank`() {
+    fun `sanitizeModelName trims prefix and falls back to default when blank or invalid`() {
         assertEquals("gemini-3.8-flash", sanitizeModelName("  models/gemini-3.8-flash "))
         assertEquals(AppPreferences.DEFAULT_MODEL, sanitizeModelName("   "))
+        assertEquals(AppPreferences.DEFAULT_MODEL, sanitizeModelName("bad model spaces"))
         assertEquals(AppPreferences.DEFAULT_MODEL, sanitizeModelName(null))
+    }
+
+    @Test
+    fun `validateModelName rejects blanks, spaces, and non-ascii`() {
+        assertNull(validateModelName("gemini-3.5-flash-lite"))
+        assertNull(validateModelName("models/gemini-flash-latest"))
+        assertNotNull(validateModelName(" "))
+        assertNotNull(validateModelName("gemini flash"))
+        assertNotNull(validateModelName("gemini✨"))
     }
 }

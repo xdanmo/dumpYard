@@ -22,8 +22,3 @@ val HighlightMark = Color(0x66F2D649)
 val Positive = Color(0xFF4CC38A)
 val Negative = Color(0xFFE55358)
 val ThumbSlate = Color(0xFF2F3B52)
-
-val CatAiTools = Color(0xFF8FB4F0)
-val CatRecipes = Color(0xFFE58A6B)
-val CatIdeas = Color(0xFFB9A5E6)
-val CatPlaces = Color(0xFF7CC9A4)

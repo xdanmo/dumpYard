@@ -1,20 +1,10 @@
 package com.example.dumpyard.library
 
-import androidx.compose.ui.graphics.Color
-import com.example.dumpyard.ui.theme.Accent
-import com.example.dumpyard.ui.theme.CatAiTools
-import com.example.dumpyard.ui.theme.CatIdeas
-import com.example.dumpyard.ui.theme.CatPlaces
-import com.example.dumpyard.ui.theme.CatRecipes
-import com.example.dumpyard.ui.theme.Negative
-import com.example.dumpyard.ui.theme.Positive
-import com.example.dumpyard.ui.theme.TextMuted
-
-enum class LibraryCategory(val label: String, val dotColor: Color) {
-    AiTools("AI tools", CatAiTools),
-    Recipes("Recipes", CatRecipes),
-    Ideas("Ideas", CatIdeas),
-    Places("Places", CatPlaces),
+enum class LibraryCategory(val label: String) {
+    AiTools("AI tools"),
+    Recipes("Recipes"),
+    Ideas("Ideas"),
+    Places("Places"),
 }
 
 enum class ClipKind(val label: String) {
@@ -50,10 +40,13 @@ data class SearchMatch(
     val subline: String,
 )
 
-/** Validates a pasted Instagram Reel or public YouTube Short URL for intake readiness. */
+/** Validates a pasted Instagram Reel or public YouTube Short URL with strict host matching. */
 fun parseClipLink(rawUrl: String): ClipLinkStatus {
     val trimmed = rawUrl.trim()
     if (trimmed.isEmpty()) return ClipLinkStatus.Empty
+    if (trimmed.any { it.isWhitespace() }) {
+        return ClipLinkStatus.Unsupported("Links cannot contain spaces or line breaks")
+    }
 
     val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
         trimmed.startsWith("https://", ignoreCase = true)
@@ -65,14 +58,14 @@ fun parseClipLink(rawUrl: String): ClipLinkStatus {
     val lower = withScheme.lowercase()
 
     return when {
-        Regex("""https?://(www\.|m\.)?instagram\.com/(reel|reels)/[a-zA-Z0-9_-]+""").containsMatchIn(lower) -> {
+        Regex("""^https?://(www\.|m\.)?instagram\.com/(reel|reels)/[a-z0-9_-]+/?([?#].*)?$""").matches(lower) -> {
             ClipLinkStatus.Ready(
                 platform = "Instagram Reel",
                 kind = ClipKind.Reel,
                 normalizedUrl = trimmed,
             )
         }
-        Regex("""https?://(www\.|m\.)?(youtube\.com/shorts/|youtu\.be/)[a-zA-Z0-9_-]+""").containsMatchIn(lower) -> {
+        Regex("""^https?://(www\.|m\.)?(youtube\.com/shorts/|youtu\.be/)[a-z0-9_-]+/?([?#].*)?$""").matches(lower) -> {
             ClipLinkStatus.Ready(
                 platform = "YouTube Short",
                 kind = ClipKind.Short,
@@ -81,12 +74,6 @@ fun parseClipLink(rawUrl: String): ClipLinkStatus {
         }
         else -> ClipLinkStatus.Unsupported("Only public Instagram Reels or YouTube Shorts work")
     }
-}
-
-fun ClipLinkStatus.dotColor(): Color = when (this) {
-    ClipLinkStatus.Empty -> TextMuted
-    is ClipLinkStatus.Ready -> Positive
-    is ClipLinkStatus.Unsupported -> Negative
 }
 
 fun ClipLinkStatus.statusText(): String = when (this) {
@@ -145,38 +132,49 @@ private fun extractMatchSnippet(text: String, query: String): String {
     return prefix + text.substring(start, end).trim() + suffix
 }
 
-/** Grounded local recall helper matching only clips currently present in [clips]. */
-fun answerFromLibrary(clips: List<SavedClip>, question: String): Pair<String, SavedClip?> {
+private val STOP_WORDS = setOf(
+    "the", "and", "for", "that", "this", "with", "what", "was", "show",
+    "from", "into", "about", "you", "your", "have", "are", "can", "how",
+    "why", "did", "link", "links", "alternative", "alternatives", "which",
+)
+
+/** Grounded local recall helper matching only clips present in [clips], preserving [contextClip] for follow-ups. */
+fun answerFromLibrary(
+    clips: List<SavedClip>,
+    question: String,
+    contextClip: SavedClip? = null,
+): Pair<String, SavedClip?> {
     val q = question.trim().lowercase()
-    val terms = q.split(Regex("""\W+""")).filter { it.length >= 3 }
-    val best = clips
-        .filterNot { it.isAnalyzing }
-        .maxByOrNull { clip ->
-            val haystack = buildString {
-                append(clip.title).append(' ')
-                append(clip.snippet.orEmpty()).append(' ')
-                append(clip.category?.label.orEmpty()).append(' ')
-                append(clip.tools.joinToString(" ")).append(' ')
-                append(clip.actionItems.joinToString(" "))
-            }.lowercase()
-            terms.count { haystack.contains(it) }
-        }
-        ?.takeIf { clip ->
-            val haystack = buildString {
-                append(clip.title).append(' ')
-                append(clip.snippet.orEmpty()).append(' ')
-                append(clip.tools.joinToString(" ")).append(' ')
-                append(clip.actionItems.joinToString(" "))
-            }.lowercase()
-            terms.any { haystack.contains(it) }
-        }
+    val terms = q.split(Regex("""\W+""")).filter { it.length >= 3 && it !in STOP_WORDS }
+    val searchable = clips.filterNot { it.isAnalyzing }
+    val matched = if (terms.isEmpty()) {
+        null
+    } else {
+        searchable
+            .maxByOrNull { clip ->
+                val haystack = clipSearchText(clip)
+                terms.count { haystack.contains(it) }
+            }
+            ?.takeIf { clip ->
+                val haystack = clipSearchText(clip)
+                terms.any { haystack.contains(it) }
+            }
+    }
+
+    val isLinkFollowUp = q.contains("link")
+    val isAlternativesFollowUp = q.contains("alternative")
+    val best = when {
+        matched != null -> matched
+        (isLinkFollowUp || isAlternativesFollowUp) && contextClip != null -> contextClip
+        else -> null
+    }
 
     return when {
         best == null -> "No saved clip matched \"$question\". Answers search only what is saved on this phone." to null
-        q.contains("link") -> (
-            best.linkHint ?: "No extracted caption link is stored for \"${best.title}\" yet."
+        isLinkFollowUp -> (
+            best.linkHint ?: best.sourceUrl ?: "No extracted caption link is stored for \"${best.title}\" yet."
             ) to best
-        q.contains("alternative") -> (
+        isAlternativesFollowUp -> (
             if (best.alternatives.isNotEmpty()) {
                 "Alternatives noted in this clip: ${best.alternatives.joinToString(", ")}."
             } else {
@@ -194,11 +192,14 @@ fun answerFromLibrary(clips: List<SavedClip>, question: String): Pair<String, Sa
     }
 }
 
-val INITIAL_RECENT_SEARCHES = listOf(
-    "background remover",
-    "morning habits",
-    "cold email tools",
-)
+private fun clipSearchText(clip: SavedClip): String = buildString {
+    append(clip.title).append(' ')
+    append(clip.snippet.orEmpty()).append(' ')
+    append(clip.category?.label.orEmpty()).append(' ')
+    append(clip.tools.joinToString(" ")).append(' ')
+    append(clip.actionItems.joinToString(" ")).append(' ')
+    append(clip.alternatives.joinToString(" "))
+}.lowercase()
 
 val PREVIEW_LIBRARY_CLIPS = listOf(
     SavedClip(
@@ -266,5 +267,3 @@ val PREVIEW_LIBRARY_CLIPS = listOf(
         timeLabel = "Reel · Nov 27",
     ),
 )
-
-val ANALYZING_DOT_COLOR = Accent

@@ -6,24 +6,45 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 class GeminiKeyTesterTest {
 
     @Test
-    fun `blank key, malformed header chars, and blank model fail before network call`() = runBlocking {
-        val tester = GeminiKeyTester()
+    fun `blank key, malformed header chars, and invalid models fail before network call`() = runBlocking {
+        var called = false
+        val tester = GeminiKeyTester { _, _, _, _ ->
+            called = true
+            HttpOutcome(200, "{}")
+        }
 
-        val blankKey = tester.testKey("   ", "gemini-3.5-flash-lite")
-        assertTrue(blankKey is KeyTestResult.InvalidKey)
+        assertTrue(tester.testKey("   ", "gemini-3.5-flash-lite") is KeyTestResult.InvalidKey)
+        assertTrue(tester.testKey("---\nname: unslop ✨\n---", "gemini-3.5-flash-lite") is KeyTestResult.InvalidKey)
+        assertTrue(tester.testKey("AIza key with spaces", "gemini-3.5-flash-lite") is KeyTestResult.InvalidKey)
+        assertTrue(tester.testKey("AIzaSyFakeKey1234", "  ") is KeyTestResult.ModelUnavailable)
+        assertTrue(tester.testKey("AIzaSyFakeKey1234", "bad model spaces") is KeyTestResult.ModelUnavailable)
+        assertFalse(called)
+    }
 
-        val multilinePaste = tester.testKey("---\nname: unslop ✨\n---", "gemini-3.5-flash-lite")
-        assertTrue(multilinePaste is KeyTestResult.InvalidKey)
+    @Test
+    fun `network exceptions map to NoInternet or secret-scrubbed ServiceError`() = runBlocking {
+        val secret = "AIzaSySecretTimeoutKey99"
+        val unknownHost = GeminiKeyTester { _, _, _, _ -> throw UnknownHostException("offline") }
+        assertEquals(KeyTestResult.NoInternet, unknownHost.testKey(secret, "gemini-3.5-flash-lite"))
 
-        val spacesInKey = tester.testKey("AIza key with spaces", "gemini-3.5-flash-lite")
-        assertTrue(spacesInKey is KeyTestResult.InvalidKey)
+        val timeout = GeminiKeyTester { _, _, _, _ -> throw SocketTimeoutException("timed out") }
+        assertEquals(KeyTestResult.NoInternet, timeout.testKey(secret, "gemini-3.5-flash-lite"))
 
-        val blankModel = tester.testKey("AIzaSyFakeKey1234", "  ")
-        assertTrue(blankModel is KeyTestResult.ModelUnavailable)
+        val refused = GeminiKeyTester { _, _, _, _ -> throw ConnectException("refused") }
+        assertEquals(KeyTestResult.NoInternet, refused.testKey(secret, "gemini-3.5-flash-lite"))
+
+        val io = GeminiKeyTester { _, _, _, _ -> throw IOException("tls failure for $secret") }
+        val ioRes = io.testKey(secret, "gemini-3.5-flash-lite") as KeyTestResult.ServiceError
+        assertFalse(ioRes.detail.contains(secret))
+        assertTrue(ioRes.detail.contains("[REDACTED]"))
     }
 
     @Test
@@ -69,11 +90,9 @@ class GeminiKeyTesterTest {
         assertFalse((invalid as KeyTestResult.InvalidKey).detail.contains(secret))
         assertTrue(invalid.detail.contains("[REDACTED]"))
 
-        val forbidden = classifyGeminiResponse(403, "{}", "gemini-3.5-flash-lite", secret)
-        assertTrue(forbidden is KeyTestResult.InvalidKey)
-
-        val missingModel = classifyGeminiResponse(404, "{}", "bad-model", secret)
-        assertTrue(missingModel is KeyTestResult.ModelUnavailable)
+        assertTrue(classifyGeminiResponse(401, "{}", "gemini-3.5-flash-lite", secret) is KeyTestResult.InvalidKey)
+        assertTrue(classifyGeminiResponse(403, "{}", "gemini-3.5-flash-lite", secret) is KeyTestResult.InvalidKey)
+        assertTrue(classifyGeminiResponse(404, "{}", "bad-model", secret) is KeyTestResult.ModelUnavailable)
 
         val quota = classifyGeminiResponse(
             429,
@@ -83,7 +102,7 @@ class GeminiKeyTesterTest {
         )
         assertTrue(quota is KeyTestResult.QuotaExceeded)
 
-        val server = classifyGeminiResponse(503, "{}", "gemini-3.5-flash-lite", secret)
+        val server = classifyGeminiResponse(500, "{}", "gemini-3.5-flash-lite", secret)
         assertTrue(server is KeyTestResult.ServiceError)
     }
 }

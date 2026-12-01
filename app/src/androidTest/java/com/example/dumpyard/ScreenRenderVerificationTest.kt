@@ -8,6 +8,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -18,7 +19,6 @@ import com.example.dumpyard.library.PREVIEW_LIBRARY_CLIPS
 import com.example.dumpyard.library.SavedClip
 import com.example.dumpyard.ui.ask.AskScreen
 import com.example.dumpyard.ui.home.HomeScreen
-import com.example.dumpyard.ui.search.SearchScreen
 import com.example.dumpyard.ui.settings.SettingsScreen
 import com.example.dumpyard.ui.setup.SetupScreen
 import com.example.dumpyard.ui.theme.DumpYardTheme
@@ -75,14 +75,16 @@ class ScreenRenderVerificationTest {
                     clips = clips,
                     snackbarHostState = snackbarHostState,
                     onOpenSettings = {},
-                    onOpenSearch = {},
                     onOpenAsk = {},
                     onAddClipLink = {},
                     onRemoveClip = {},
                 )
             }
         }
-        rule.onNodeWithText("dumpYard").assertExists()
+        rule.onNodeWithContentDescription("Settings").assertExists()
+        rule.onNodeWithText("Search").assertExists()
+        rule.onNodeWithContentDescription("Add Reel or Short").assertExists()
+        rule.onNodeWithText("Ask AI about saved...").assertExists()
         rule.onNodeWithText("Free background remover for photos").assertExists()
         saveScreen("01_home_feed")
 
@@ -105,7 +107,6 @@ class ScreenRenderVerificationTest {
                     clips = clips,
                     snackbarHostState = snackbarHostState,
                     onOpenSettings = {},
-                    onOpenSearch = {},
                     onOpenAsk = {},
                     onAddClipLink = {},
                     onRemoveClip = {},
@@ -121,19 +122,28 @@ class ScreenRenderVerificationTest {
 
     @Test
     fun renderSearchActive() {
+        val clips = mutableStateListOf<SavedClip>().apply { addAll(PREVIEW_LIBRARY_CLIPS) }
         rule.setContent {
             DumpYardTheme {
-                SearchScreen(
-                    clips = PREVIEW_LIBRARY_CLIPS,
-                    initialQuery = "background remo",
-                    onBack = {},
-                    onAskAi = {},
-                    onSelectClip = {},
+                val snackbarHostState = remember { SnackbarHostState() }
+                HomeScreen(
+                    clips = clips,
+                    snackbarHostState = snackbarHostState,
+                    onOpenSettings = {},
+                    onOpenAsk = {},
+                    onAddClipLink = {},
+                    onRemoveClip = {},
                 )
             }
         }
+        rule.onNodeWithText("Search").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithContentDescription("Settings").fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodesWithContentDescription("Add Reel or Short").fetchSemanticsNodes().isEmpty()
+        }
+        rule.onNodeWithContentDescription("Search input").performTextInput("background remo")
         rule.onNodeWithText("Matches (2)").assertExists()
-        rule.onNodeWithText("Ask AI").assertExists()
+        rule.onNodeWithContentDescription("Close search").assertExists()
         saveScreen("02_search_active")
     }
 
@@ -160,14 +170,14 @@ class ScreenRenderVerificationTest {
         rule.setContent {
             DumpYardTheme {
                 SettingsScreen(
-                    clipCount = PREVIEW_LIBRARY_CLIPS.size,
                     onBack = {},
                     onReplaceKey = {},
                 )
             }
         }
         rule.onNodeWithText("Settings").assertExists()
-        rule.onNodeWithText("Local workspace").assertExists()
+        rule.onNodeWithText("Local workspace").assertDoesNotExist()
+        rule.onNodeWithText("Gemini").assertExists()
         rule.onNodeWithText("Download on Wi-Fi only").assertExists()
         saveScreen("05_profile_settings")
     }

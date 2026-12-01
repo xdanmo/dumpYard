@@ -47,6 +47,18 @@ class SetupViewModel(
         _uiState.update { it.copy(showInput = !it.showInput) }
     }
 
+    fun onClipboardEmpty() {
+        _uiState.update {
+            it.copy(
+                testStatus = KeyTestStatus(
+                    isSuccess = false,
+                    label = "Clipboard empty",
+                    detail = "Copy your Gemini API key from AI Studio, then tap Paste.",
+                ),
+            )
+        }
+    }
+
     fun testKey() {
         val candidate = _uiState.value.keyInput.trim()
         if (_uiState.value.isTesting) return

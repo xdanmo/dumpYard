@@ -38,10 +38,10 @@ class GeminiKeyTester internal constructor(
             validateKeyFormat(key)?.let { reason ->
                 return@withContext KeyTestResult.InvalidKey(reason)
             }
-            if (cleanModel.isEmpty() || cleanModel.any { it.code !in 0x21..0x7E }) {
+            validateModelName(cleanModel)?.let { reason ->
                 return@withContext KeyTestResult.ModelUnavailable(
                     model = cleanModel,
-                    detail = "Model name must be a non-empty identifier without spaces.",
+                    detail = reason,
                 )
             }
 
@@ -189,6 +189,14 @@ internal fun validateKeyFormat(trimmedKey: String): String? {
     // HTTP header values reject control chars, line breaks, and non-ASCII characters.
     if (trimmedKey.any { it.code !in 0x21..0x7E }) {
         return "API keys cannot contain spaces, line breaks, or special characters."
+    }
+    return null
+}
+
+internal fun validateModelName(rawModel: String?): String? {
+    val clean = rawModel.orEmpty().trim().removePrefix("models/")
+    if (clean.isEmpty() || clean.any { it.code !in 0x21..0x7E }) {
+        return "Model name must be a non-empty identifier without spaces."
     }
     return null
 }
