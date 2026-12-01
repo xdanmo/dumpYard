@@ -1,11 +1,16 @@
 package com.example.dumpyard.ui.common
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -13,22 +18,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.dumpyard.ai.KeyTestResult
-import com.example.dumpyard.ui.theme.BorderHairline
-import com.example.dumpyard.ui.theme.ErrorCoral
-import com.example.dumpyard.ui.theme.Ivory
-import com.example.dumpyard.ui.theme.MutedSage
-import com.example.dumpyard.ui.theme.Phosphor
-import com.example.dumpyard.ui.theme.SurfaceDark
+import com.example.dumpyard.ui.theme.BgCard
+import com.example.dumpyard.ui.theme.BgRaised
+import com.example.dumpyard.ui.theme.Hairline
+import com.example.dumpyard.ui.theme.Negative
+import com.example.dumpyard.ui.theme.Positive
+import com.example.dumpyard.ui.theme.TextMuted
+import com.example.dumpyard.ui.theme.TextPrimary
+import com.example.dumpyard.ui.theme.TextSecondary
 
 data class KeyTestStatus(
     val isSuccess: Boolean,
@@ -39,116 +41,116 @@ data class KeyTestStatus(
 fun KeyTestResult.toStatus(): KeyTestStatus = when (this) {
     is KeyTestResult.Valid -> KeyTestStatus(
         isSuccess = true,
-        label = if (warning != null) "VALID (MODEL BUSY)" else "VALID",
-        detail = warning ?: "Connected to $model.",
+        label = if (warning != null) "Key valid, model busy" else "Key verified",
+        detail = warning ?: "Connected to $model",
     )
     is KeyTestResult.InvalidKey -> KeyTestStatus(
         isSuccess = false,
-        label = "INVALID KEY",
+        label = "Invalid key",
         detail = "$detail Check your Gemini API key and try again.",
     )
     is KeyTestResult.ModelUnavailable -> KeyTestStatus(
         isSuccess = false,
-        label = "MODEL ERROR",
+        label = "Model unavailable",
         detail = "$detail You can change the model name in Settings.",
     )
     is KeyTestResult.QuotaExceeded -> KeyTestStatus(
         isSuccess = false,
-        label = "QUOTA EXCEEDED",
+        label = "Quota exceeded",
         detail = detail,
     )
     KeyTestResult.NoInternet -> KeyTestStatus(
         isSuccess = false,
-        label = "NO INTERNET",
+        label = "No connection",
         detail = "Could not reach Gemini. Check your connection and retry.",
     )
     is KeyTestResult.ServiceError -> KeyTestStatus(
         isSuccess = false,
-        label = "REQUEST FAILED",
+        label = "Request failed",
         detail = detail,
     )
 }
 
 @Composable
-fun DumpYardWordmark(fontSize: TextUnit = 32.sp) {
-    Text(
-        text = buildAnnotatedString {
-            withStyle(SpanStyle(color = Ivory, fontWeight = FontWeight.Bold)) {
-                append("dump")
-            }
-            withStyle(
-                SpanStyle(
-                    color = Phosphor,
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    fontWeight = FontWeight.Normal,
-                ),
-            ) {
-                append("Yard")
-            }
-        },
-        fontSize = fontSize,
+fun StatusDot(
+    color: Color,
+    size: Dp = 8.dp,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .background(color = color, shape = CircleShape),
     )
 }
 
 @Composable
 fun KeyStatusBanner(status: KeyTestStatus, modifier: Modifier = Modifier) {
-    val accent = if (status.isSuccess) Phosphor else ErrorCoral
+    val dotColor = if (status.isSuccess) Positive else Negative
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = accent.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.38f)),
+        shape = RoundedCornerShape(12.dp),
+        color = BgRaised,
+        border = BorderStroke(1.dp, Hairline),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = status.label,
-                style = MaterialTheme.typography.labelSmall,
-                color = accent,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusDot(color = dotColor)
+                Text(
+                    text = status.label,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+            }
             Text(
                 text = status.detail,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Ivory,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
             )
         }
     }
 }
 
 @Composable
-fun SectionCard(
+fun Panel(
     label: String,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
-    content: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = SurfaceDark,
-        border = BorderStroke(1.dp, BorderHairline),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MutedSage,
-                )
-                if (trailing != null) trailing()
-            }
-            content()
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            trailing?.invoke()
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = BgCard,
+            border = BorderStroke(1.dp, Hairline),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = content,
+            )
         }
     }
 }

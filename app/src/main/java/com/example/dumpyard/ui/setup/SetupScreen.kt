@@ -1,12 +1,18 @@
 package com.example.dumpyard.ui.setup
 
+import android.content.ClipboardManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,44 +23,53 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.dumpyard.ui.common.DumpYardWordmark
+import com.example.dumpyard.ui.common.AccentPrimaryButton
+import com.example.dumpyard.ui.common.AdaptiveContentBox
+import com.example.dumpyard.ui.common.AppIcon
+import com.example.dumpyard.ui.common.AppIconKind
 import com.example.dumpyard.ui.common.KeyStatusBanner
-import com.example.dumpyard.ui.common.SectionCard
-import com.example.dumpyard.ui.theme.BorderHairline
-import com.example.dumpyard.ui.theme.Ivory
-import com.example.dumpyard.ui.theme.MutedSage
-import com.example.dumpyard.ui.theme.Obsidian
-import com.example.dumpyard.ui.theme.Phosphor
-import com.example.dumpyard.ui.theme.PhosphorDim
-import com.example.dumpyard.ui.theme.SubtleText
-import com.example.dumpyard.ui.theme.SurfaceElevated
+import com.example.dumpyard.ui.common.MonogramBadge
+import com.example.dumpyard.ui.common.Panel
+import com.example.dumpyard.ui.common.SquareTileButton
+import com.example.dumpyard.ui.common.StatusDot
+import com.example.dumpyard.ui.theme.Accent
+import com.example.dumpyard.ui.theme.BgCard
+import com.example.dumpyard.ui.theme.BgPage
+import com.example.dumpyard.ui.theme.BgRaised
+import com.example.dumpyard.ui.theme.Hairline
+import com.example.dumpyard.ui.theme.MonoFont
+import com.example.dumpyard.ui.theme.Positive
+import com.example.dumpyard.ui.theme.TextMuted
+import com.example.dumpyard.ui.theme.TextPrimary
+import com.example.dumpyard.ui.theme.TextSecondary
 import org.koin.androidx.compose.koinViewModel
 
 private const val GEMINI_KEY_PORTAL_URL = "https://aistudio.google.com/apikey"
@@ -69,66 +84,94 @@ fun SetupScreen(
     val state by viewModel.uiState.collectAsState()
     val model by viewModel.currentModel.collectAsState()
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
 
-    Box(
+    LaunchedEffect(state.testStatus?.isSuccess) {
+        if (state.testStatus?.isSuccess == true) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+
+    AdaptiveContentBox(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(PhosphorDim.copy(alpha = 0.24f), Obsidian, Obsidian),
-                ),
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
+            .background(BgPage),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (isReplaceMode) "REPLACE KEY" else "VAULT SETUP",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MutedSage,
-                )
-                if (isReplaceMode && onCancelReplace != null) {
-                    TextButton(onClick = onCancelReplace) {
-                        Text("Cancel", color = Ivory)
+            if (isReplaceMode && onCancelReplace != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SquareTileButton(onClick = onCancelReplace, contentDescription = "Back") {
+                        AppIcon(kind = AppIconKind.Back, tint = TextPrimary)
+                    }
+                    Text(
+                        text = "Replace Gemini key",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = TextPrimary,
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MonogramBadge(label = "dY", size = 36.dp, cornerRadius = 10.dp, fontSize = 14.sp)
+                        Text(
+                            text = "dumpYard",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                            color = TextPrimary,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Connect your Gemini key",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = "Save public Instagram Reels and YouTube Shorts locally. Your key stays in Android Keystore and calls Gemini directly.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
                     }
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                DumpYardWordmark(fontSize = 36.sp)
-                Text(
-                    text = "SAVE IT NOW. FIND IT LATER.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MutedSage,
-                )
-            }
-
-            SectionCard(
-                label = "GEMINI API KEY",
+            Panel(
+                label = "Gemini API key",
                 trailing = {
-                    Text(
-                        text = if (state.verifiedKey != null) "VERIFIED" else model.uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.verifiedKey != null) Phosphor else MutedSage,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (state.verifiedKey != null) {
+                            StatusDot(color = Positive)
+                            Text(
+                                text = "Verified",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                            )
+                        } else {
+                            Text(
+                                text = model,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                            )
+                        }
+                    }
                 },
             ) {
                 OutlinedTextField(
@@ -137,12 +180,15 @@ fun SetupScreen(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     enabled = !state.isTesting,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = MonoFont,
+                        color = TextPrimary,
+                    ),
                     placeholder = {
                         Text(
-                            text = "Paste your Gemini API key",
-                            color = MutedSage,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
+                            text = "Paste key",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFont),
+                            color = TextMuted,
                         )
                     },
                     visualTransformation = if (state.showInput) {
@@ -153,23 +199,51 @@ fun SetupScreen(
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
                         autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { viewModel.saveAndContinue(onCompleted) },
                     ),
                     trailingIcon = {
-                        TextButton(onClick = viewModel::toggleVisibility) {
-                            Text(
-                                text = if (state.showInput) "Hide" else "Show",
-                                color = SubtleText,
-                                fontSize = 12.sp,
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(end = 4.dp),
+                        ) {
+                            if (state.keyInput.isEmpty()) {
+                                Surface(
+                                    onClick = {
+                                        val cm = context.getSystemService(ClipboardManager::class.java)
+                                        val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                        if (!pasted.isNullOrBlank()) viewModel.onKeyChanged(pasted.trim())
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = BgCard,
+                                    border = BorderStroke(1.dp, Hairline),
+                                ) {
+                                    Text(
+                                        text = "Paste",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                            IconButton(onClick = viewModel::toggleVisibility) {
+                                AppIcon(
+                                    kind = if (state.showInput) AppIconKind.EyeOff else AppIconKind.Eye,
+                                    tint = TextMuted,
+                                )
+                            }
                         }
                     },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Obsidian,
-                        unfocusedContainerColor = Obsidian,
-                        focusedBorderColor = Phosphor.copy(alpha = 0.6f),
-                        unfocusedBorderColor = BorderHairline,
-                        focusedTextColor = Ivory,
-                        unfocusedTextColor = Ivory,
+                        focusedContainerColor = BgRaised,
+                        unfocusedContainerColor = BgRaised,
+                        focusedBorderColor = Accent,
+                        unfocusedBorderColor = Hairline,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
                     ),
                     shape = RoundedCornerShape(12.dp),
                 )
@@ -179,114 +253,78 @@ fun SetupScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(
-                        onClick = { uriHandler.openUri(GEMINI_KEY_PORTAL_URL) },
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable { uriHandler.openUri(GEMINI_KEY_PORTAL_URL) }
+                            .padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "Get a free Gemini key ↗",
-                            color = Phosphor,
-                            fontSize = 12.sp,
+                            text = "Get free key in AI Studio",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                        )
+                        AppIcon(
+                            kind = AppIconKind.ExternalLink,
+                            tint = TextMuted,
+                            size = 14.dp,
                         )
                     }
+
                     OutlinedButton(
                         onClick = viewModel::testKey,
                         enabled = !state.isTesting,
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, BorderHairline),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Hairline),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = SurfaceElevated,
-                            contentColor = Ivory,
+                            containerColor = BgRaised,
+                            contentColor = TextPrimary,
                         ),
                     ) {
                         if (state.isTesting) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = Phosphor,
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 1.5.dp,
+                                color = TextPrimary,
                             )
                         } else {
-                            Text("Test key", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(
+                                text = "Test key",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                         }
                     }
                 }
 
-                state.testStatus?.let { status ->
-                    KeyStatusBanner(status = status)
+                AnimatedVisibility(
+                    visible = state.testStatus != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                ) {
+                    state.testStatus?.let { KeyStatusBanner(status = it) }
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                TrustItem(
-                    index = "01",
-                    title = "Everything stays on your phone",
-                    detail = "No backend and no account. Your key lives only in Android Keystore.",
-                )
-                HorizontalDivider(color = BorderHairline)
-                TrustItem(
-                    index = "02",
-                    title = "Analyzed via your own Gemini key",
-                    detail = "Shared videos and text go directly to Google Gemini. Free-tier data rules can differ from paid; check Google's terms.",
-                )
-                HorizontalDivider(color = BorderHairline)
-                TrustItem(
-                    index = "03",
-                    title = "Public content, personal use",
-                    detail = "Private accounts are unsupported and you are responsible for platform terms.",
-                )
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            Button(
-                onClick = { viewModel.saveAndContinue(onCompleted) },
+            AccentPrimaryButton(
+                text = when {
+                    state.isTesting -> "Verifying key..."
+                    isReplaceMode -> "Save key"
+                    else -> "Continue"
+                },
                 enabled = !state.isTesting,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Ivory,
-                    contentColor = Obsidian,
-                    disabledContainerColor = Ivory.copy(alpha = 0.5f),
-                    disabledContentColor = Obsidian,
-                ),
-            ) {
-                Text(
-                    text = if (state.isTesting) "Checking key..." else "Save & Continue →",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-        }
-    }
-}
+                onClick = { viewModel.saveAndContinue(onCompleted) },
+            )
 
-@Composable
-private fun TrustItem(index: String, title: String, detail: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = index,
-            style = MaterialTheme.typography.labelSmall,
-            color = Phosphor,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = title,
-                color = Ivory,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
+                text = "Shared videos are analyzed by Google Gemini using your own key. Free-tier data handling can differ from paid. Public content, personal use only.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
             )
-            Text(
-                text = detail,
-                color = MutedSage,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            )
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }

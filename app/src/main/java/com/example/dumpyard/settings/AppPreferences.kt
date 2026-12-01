@@ -23,6 +23,14 @@ class AppPreferences(
     private val _hasKey = MutableStateFlow(keyVault.hasKey())
     val hasKey: StateFlow<Boolean> = _hasKey.asStateFlow()
 
+    private val _wifiOnlyDownloads = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
+    val wifiOnlyDownloads: StateFlow<Boolean> = _wifiOnlyDownloads.asStateFlow()
+
+    fun setWifiOnlyDownloads(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WIFI_ONLY, enabled).apply()
+        _wifiOnlyDownloads.value = enabled
+    }
+
     fun saveApiKey(rawKey: String) {
         keyVault.saveKey(rawKey)
         _hasKey.value = true
@@ -47,6 +55,7 @@ class AppPreferences(
     companion object {
         const val PREFS_NAME = "dumpyard_prefs"
         const val KEY_MODEL_NAME = "gemini_model_name"
+        const val KEY_WIFI_ONLY = "wifi_only_downloads"
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         val MODEL_PRESETS = listOf(
             "gemini-3.5-flash-lite",

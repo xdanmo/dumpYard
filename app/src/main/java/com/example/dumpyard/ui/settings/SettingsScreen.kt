@@ -1,255 +1,418 @@
 package com.example.dumpyard.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.dumpyard.BuildConfig
 import com.example.dumpyard.settings.AppPreferences
+import com.example.dumpyard.ui.common.AdaptiveContentBox
+import com.example.dumpyard.ui.common.AppIcon
+import com.example.dumpyard.ui.common.AppIconKind
+import com.example.dumpyard.ui.common.GroupedCard
+import com.example.dumpyard.ui.common.GroupedRow
 import com.example.dumpyard.ui.common.KeyStatusBanner
-import com.example.dumpyard.ui.common.SectionCard
-import com.example.dumpyard.ui.theme.BorderHairline
-import com.example.dumpyard.ui.theme.Ivory
-import com.example.dumpyard.ui.theme.MutedSage
-import com.example.dumpyard.ui.theme.Obsidian
-import com.example.dumpyard.ui.theme.Phosphor
-import com.example.dumpyard.ui.theme.SubtleText
-import com.example.dumpyard.ui.theme.SurfaceDark
-import com.example.dumpyard.ui.theme.SurfaceElevated
+import com.example.dumpyard.ui.common.MonogramBadge
+import com.example.dumpyard.ui.common.PlatformToggle
+import com.example.dumpyard.ui.common.SectionLabel
+import com.example.dumpyard.ui.common.SquareTileButton
+import com.example.dumpyard.ui.common.StatusDot
+import com.example.dumpyard.ui.theme.Accent
+import com.example.dumpyard.ui.theme.BgPage
+import com.example.dumpyard.ui.theme.BgRaised
+import com.example.dumpyard.ui.theme.Hairline
+import com.example.dumpyard.ui.theme.MonoFont
+import com.example.dumpyard.ui.theme.OnAccent
+import com.example.dumpyard.ui.theme.Positive
+import com.example.dumpyard.ui.theme.TextMuted
+import com.example.dumpyard.ui.theme.TextPrimary
+import com.example.dumpyard.ui.theme.TextSecondary
 import org.koin.androidx.compose.koinViewModel
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
+    clipCount: Int,
+    onBack: () -> Unit,
     onReplaceKey: () -> Unit,
     viewModel: SettingsViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     val maskedKey by viewModel.maskedKey.collectAsState()
     val savedModel by viewModel.savedModelName.collectAsState()
+    val wifiOnly by viewModel.wifiOnlyDownloads.collectAsState()
     val uriHandler = LocalUriHandler.current
 
-    Column(
+    var expandKeyControls by remember { mutableStateOf(false) }
+    var expandModelPicker by remember { mutableStateOf(false) }
+    var libraryNotice by remember { mutableStateOf<String?>(null) }
+
+    val compactKeyMask = maskedKey?.let { tail ->
+        val visible = tail.takeLast(4).replace("•", "")
+        if (visible.isEmpty()) "••••" else "••••$visible"
+    } ?: "Not set"
+
+    AdaptiveContentBox(
         modifier = Modifier
             .fillMaxSize()
-            .background(Obsidian)
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .background(BgPage),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "SETTINGS",
-                style = MaterialTheme.typography.labelSmall,
-                color = MutedSage,
-            )
-            Text(
-                text = "Vault & Gemini",
-                style = MaterialTheme.typography.headlineLarge,
-                color = Ivory,
-            )
-        }
-
-        SectionCard(
-            label = "GEMINI API KEY",
-            trailing = {
-                Text(
-                    text = if (maskedKey != null) "KEYSTORE LOCKED" else "MISSING",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (maskedKey != null) Phosphor else MutedSage,
-                )
-            },
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            Text(
-                text = maskedKey ?: "No key stored",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 15.sp,
-                color = Ivory,
-            )
-            Text(
-                text = "Only the last four characters are displayed. Excluded from Android auto-backup.",
-                fontSize = 12.sp,
-                color = MutedSage,
-            )
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(
-                    onClick = viewModel::testSavedKey,
-                    enabled = maskedKey != null && !state.isTestingSavedKey,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, BorderHairline),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = SurfaceElevated,
-                        contentColor = Ivory,
-                    ),
-                ) {
-                    if (state.isTestingSavedKey) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = Phosphor,
-                        )
-                    } else {
-                        Text("Test saved key", fontSize = 13.sp)
-                    }
+                SquareTileButton(onClick = onBack, contentDescription = "Back") {
+                    AppIcon(kind = AppIconKind.Back, tint = TextPrimary)
                 }
-                Button(
-                    onClick = onReplaceKey,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Ivory,
-                        contentColor = Obsidian,
-                    ),
-                ) {
-                    Text("Replace key", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-            }
-            state.savedKeyStatus?.let { KeyStatusBanner(status = it) }
-        }
-
-        SectionCard(
-            label = "GEMINI MODEL",
-            trailing = {
                 Text(
-                    text = "ACTIVE",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Phosphor,
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = TextPrimary,
                 )
-            },
-        ) {
-            OutlinedTextField(
-                value = state.modelInput,
-                onValueChange = viewModel::onModelInputChanged,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = FontFamily.Monospace,
-                    color = Ivory,
-                ),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Obsidian,
-                    unfocusedContainerColor = Obsidian,
-                    focusedBorderColor = Phosphor.copy(alpha = 0.6f),
-                    unfocusedBorderColor = BorderHairline,
-                ),
-                shape = RoundedCornerShape(12.dp),
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                AppPreferences.MODEL_PRESETS.forEach { preset ->
-                    val selected = savedModel == preset
-                    FilterChip(
-                        selected = selected,
-                        onClick = { viewModel.selectPresetModel(preset) },
-                        label = {
-                            Text(
-                                text = preset,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Obsidian,
-                            labelColor = SubtleText,
-                            selectedContainerColor = Ivory,
-                            selectedLabelColor = Obsidian,
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = BorderHairline,
-                            selectedBorderColor = Ivory,
-                        ),
+                MonogramBadge(label = "dY", size = 56.dp, cornerRadius = 16.dp, fontSize = 18.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Local workspace",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = "$clipCount preview clips · Stored on this phone",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary,
                     )
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = state.modelSavedNotice ?: "Current: $savedModel",
-                    fontSize = 12.sp,
-                    color = if (state.modelSavedNotice != null) Phosphor else MutedSage,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(
-                    onClick = viewModel::saveModelInput,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, BorderHairline),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = SurfaceElevated,
-                        contentColor = Ivory,
-                    ),
-                ) {
-                    Text("Save model", fontSize = 13.sp)
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel("Gemini")
+                GroupedCard {
+                    GroupedRow(
+                        label = "API key",
+                        supportingText = if (maskedKey != null) "Stored in Android Keystore" else "No key stored",
+                        onClick = { expandKeyControls = !expandKeyControls },
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                StatusDot(
+                                    color = if (maskedKey != null) Positive else TextMuted,
+                                    size = 7.dp,
+                                )
+                                Text(
+                                    text = compactKeyMask,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                )
+                            }
+                        },
+                    )
+                    AnimatedVisibility(visible = expandKeyControls) {
+                        Column {
+                            HorizontalDivider(color = Hairline)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = viewModel::testSavedKey,
+                                        enabled = maskedKey != null && !state.isTestingSavedKey,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Hairline),
+                                        contentPadding = PaddingValues(horizontal = 12.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = BgRaised,
+                                            contentColor = TextPrimary,
+                                        ),
+                                    ) {
+                                        if (state.isTestingSavedKey) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 1.5.dp,
+                                                color = TextPrimary,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "Test key",
+                                                style = MaterialTheme.typography.labelLarge,
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = onReplaceKey,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Accent,
+                                        contentColor = OnAccent,
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                        ) {
+                                            Text(
+                                                text = "Replace key",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = OnAccent,
+                                            )
+                                        }
+                                    }
+                                }
+                                state.savedKeyStatus?.let { KeyStatusBanner(status = it) }
+                            }
+                        }
+                    }
+
+                    GroupedRow(
+                        label = "Model",
+                        showDivider = true,
+                        onClick = { expandModelPicker = !expandModelPicker },
+                        trailing = {
+                            Text(
+                                text = savedModel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                            )
+                        },
+                    )
+                    AnimatedVisibility(visible = expandModelPicker) {
+                        Column {
+                            HorizontalDivider(color = Hairline)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AppPreferences.MODEL_PRESETS.forEach { preset ->
+                                        val selected = savedModel == preset
+                                        Surface(
+                                            onClick = { viewModel.selectPresetModel(preset) },
+                                            modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) TextPrimary else BgRaised,
+                                            border = if (selected) null else BorderStroke(1.dp, Hairline),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = preset,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) BgPage else TextPrimary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = state.modelInput,
+                                        onValueChange = viewModel::onModelInputChanged,
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { viewModel.saveModelInput() }),
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = MonoFont,
+                                            color = TextPrimary,
+                                        ),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = BgRaised,
+                                            unfocusedContainerColor = BgRaised,
+                                            focusedBorderColor = Accent,
+                                            unfocusedBorderColor = Hairline,
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                    )
+                                    OutlinedButton(
+                                        onClick = viewModel::saveModelInput,
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Hairline),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = BgRaised,
+                                            contentColor = TextPrimary,
+                                        ),
+                                    ) {
+                                        Text("Save", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                                state.modelSavedNotice?.let { notice ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        StatusDot(color = Positive, size = 6.dp)
+                                        Text(
+                                            text = notice,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        }
 
-        SectionCard(label = "ABOUT DUMPYARD") {
-            Text(
-                text = "dumpYard v${BuildConfig.VERSION_NAME}",
-                fontWeight = FontWeight.SemiBold,
-                color = Ivory,
-                fontSize = 14.sp,
-            )
-            Text(
-                text = "Local-first archive for saving public Instagram Reels and YouTube Shorts with your own Gemini API key. No backend, no account, and no analytics.",
-                color = SubtleText,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-            )
-            Text(
-                text = "Dependencies: Kotlin, Jetpack Compose & AndroidX Navigation (Apache 2.0), Koin (Apache 2.0).",
-                color = MutedSage,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            )
-            TextButton(
-                onClick = { uriHandler.openUri("https://ai.google.dev/gemini-api/terms") },
-            ) {
-                Text("Review Google Gemini API terms ↗", color = Phosphor, fontSize = 12.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel("Downloader")
+                GroupedCard {
+                    GroupedRow(
+                        label = "yt-dlp engine",
+                        supportingText = "Scheduled for Phase 2 background media intake",
+                        trailing = {
+                            Text(
+                                text = "Phase 2",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                            )
+                        },
+                    )
+                    GroupedRow(
+                        label = "Download on Wi-Fi only",
+                        showDivider = true,
+                        onClick = { viewModel.setWifiOnlyDownloads(!wifiOnly) },
+                        trailing = {
+                            PlatformToggle(
+                                checked = wifiOnly,
+                                onCheckedChange = viewModel::setWifiOnlyDownloads,
+                            )
+                        },
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel("Library")
+                GroupedCard {
+                    GroupedRow(
+                        label = "Categories and tags",
+                        onClick = {
+                            libraryNotice = "Custom tag management unlocks once local Room persistence arrives in Phase 2."
+                        },
+                        trailing = {
+                            AppIcon(kind = AppIconKind.ArrowForward, tint = TextMuted)
+                        },
+                    )
+                    GroupedRow(
+                        label = "Export or import backup",
+                        showDivider = true,
+                        onClick = {
+                            libraryNotice = "Encrypted JSON backup unlocks alongside local clip storage in Phase 2."
+                        },
+                        trailing = {
+                            AppIcon(kind = AppIconKind.ArrowForward, tint = TextMuted)
+                        },
+                    )
+                }
+                AnimatedVisibility(visible = libraryNotice != null) {
+                    libraryNotice?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Shared videos are analyzed by Google Gemini with your own key. Free-tier data handling can differ from paid. Public content, personal use only.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable { uriHandler.openUri("https://ai.google.dev/gemini-api/terms") },
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Gemini API terms · v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                    )
+                    AppIcon(kind = AppIconKind.ExternalLink, tint = TextMuted, size = 14.dp)
+                }
             }
         }
     }

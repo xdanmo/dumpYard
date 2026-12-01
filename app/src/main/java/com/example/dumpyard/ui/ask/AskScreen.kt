@@ -1,0 +1,412 @@
+package com.example.dumpyard.ui.ask
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.dumpyard.library.SavedClip
+import com.example.dumpyard.library.answerFromLibrary
+import com.example.dumpyard.ui.common.AdaptiveContentBox
+import com.example.dumpyard.ui.common.AppIcon
+import com.example.dumpyard.ui.common.AppIconKind
+import com.example.dumpyard.ui.common.SectionLabel
+import com.example.dumpyard.ui.common.SquareTileButton
+import com.example.dumpyard.ui.common.StatusDot
+import com.example.dumpyard.ui.theme.Accent
+import com.example.dumpyard.ui.theme.BgCard
+import com.example.dumpyard.ui.theme.BgPage
+import com.example.dumpyard.ui.theme.BgRaised
+import com.example.dumpyard.ui.theme.Hairline
+import com.example.dumpyard.ui.theme.HairlineStrong
+import com.example.dumpyard.ui.theme.OnAccent
+import com.example.dumpyard.ui.theme.TextMuted
+import com.example.dumpyard.ui.theme.TextPrimary
+import com.example.dumpyard.ui.theme.TextSecondary
+import com.example.dumpyard.ui.theme.ThumbSlate
+
+private data class AskTurn(
+    val prompt: String,
+    val answer: String,
+    val sourceClip: SavedClip?,
+    val suggestions: List<String> = emptyList(),
+)
+
+private val STARTER_PROMPTS = listOf(
+    "App that removes photo backgrounds?",
+    "Focused morning habits",
+    "Cold email tool comparison",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AskScreen(
+    clips: List<SavedClip>,
+    initialPrompt: String?,
+    onBack: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    val scrollState = rememberScrollState()
+    val turns = remember {
+        mutableStateListOf<AskTurn>().apply {
+            if (!initialPrompt.isNullOrBlank()) {
+                val promptText = initialPrompt.trim()
+                val (reply, source) = answerFromLibrary(clips, promptText)
+                val chips = if (source?.id == "bg-remover") listOf("Show the link", "Alternatives") else emptyList()
+                add(AskTurn(prompt = promptText, answer = reply, sourceClip = source, suggestions = chips))
+            }
+        }
+    }
+    var composerText by remember { mutableStateOf("") }
+
+    fun submitQuestion(question: String) {
+        val clean = question.trim()
+        if (clean.isEmpty()) return
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val (reply, source) = answerFromLibrary(clips, clean)
+        val chips = if (source != null && source.alternatives.isNotEmpty() && !clean.contains("alternative", ignoreCase = true)) {
+            listOf("Show the link", "Alternatives")
+        } else {
+            emptyList()
+        }
+        turns.add(AskTurn(prompt = clean, answer = reply, sourceClip = source, suggestions = chips))
+    }
+
+    LaunchedEffect(turns.size) {
+        if (turns.isNotEmpty()) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
+    AdaptiveContentBox(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgPage),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SquareTileButton(onClick = onBack, contentDescription = "Back") {
+                        AppIcon(kind = AppIconKind.Back, tint = TextPrimary)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Ask AI",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = "Answers come only from what you saved",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                        )
+                    }
+                }
+
+                if (turns.isEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = BgCard,
+                        border = BorderStroke(1.dp, Hairline),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "Describe any reel, tool, or takeaway",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = "Matches saved summaries, tools, and action notes offline in preview mode without inventing links outside your library.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                            SectionLabel("Try asking")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                STARTER_PROMPTS.forEach { sample ->
+                                    Surface(
+                                        onClick = { submitQuestion(sample) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = BgRaised,
+                                        border = BorderStroke(1.dp, Hairline),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = sample,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = TextPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    turns.forEach { turn ->
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .widthIn(max = 290.dp),
+                                shape = RoundedCornerShape(
+                                    topStart = 16.dp,
+                                    topEnd = 16.dp,
+                                    bottomEnd = 4.dp,
+                                    bottomStart = 16.dp,
+                                ),
+                                color = BgRaised,
+                                border = BorderStroke(1.dp, Hairline),
+                            ) {
+                                Text(
+                                    text = turn.prompt,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = turn.answer,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                        )
+
+                        turn.sourceClip?.let { source ->
+                            SourceClipCard(clip = source)
+                        }
+
+                        if (turn.suggestions.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                turn.suggestions.forEach { label ->
+                                    Surface(
+                                        onClick = { submitQuestion(label) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = BgCard,
+                                        border = BorderStroke(1.dp, Hairline),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = TextPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)
+                    .defaultMinSize(minHeight = 52.dp)
+                    .background(BgRaised, RoundedCornerShape(14.dp))
+                    .border(
+                        width = 1.dp,
+                        color = if (composerText.isNotBlank()) Accent else HairlineStrong,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BasicTextField(
+                    value = composerText,
+                    onValueChange = { composerText = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { contentDescription = "Question input" },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            val sent = composerText
+                            composerText = ""
+                            submitQuestion(sent)
+                        },
+                    ),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        lineHeight = 20.sp,
+                        color = TextPrimary,
+                    ),
+                    cursorBrush = SolidColor(Accent),
+                    decorationBox = { inner ->
+                        if (composerText.isEmpty()) {
+                            Text(
+                                text = "Describe what you remember",
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                                color = TextMuted,
+                            )
+                        }
+                        inner()
+                    },
+                )
+                val canSend = composerText.isNotBlank()
+                Surface(
+                    onClick = {
+                        val sent = composerText
+                        composerText = ""
+                        submitQuestion(sent)
+                    },
+                    enabled = canSend,
+                    modifier = Modifier.size(44.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (canSend) Accent else BgCard,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        AppIcon(
+                            kind = AppIconKind.ArrowForward,
+                            tint = if (canSend) OnAccent else TextMuted,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceClipCard(clip: SavedClip) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = BgCard,
+        border = BorderStroke(1.dp, Hairline),
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(56.dp)
+                    .height(72.dp)
+                    .background(ThumbSlate, RoundedCornerShape(8.dp)),
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                        .size(8.dp),
+                ) {
+                    val play = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width, size.height / 2f)
+                        lineTo(0f, size.height)
+                        close()
+                    }
+                    drawPath(play, color = TextPrimary.copy(alpha = 0.78f))
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = clip.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    clip.category?.let { cat ->
+                        StatusDot(color = cat.dotColor, size = 7.dp)
+                        Text(
+                            text = cat.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                        )
+                    }
+                    Text(
+                        text = clip.timeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                    )
+                }
+            }
+        }
+    }
+}

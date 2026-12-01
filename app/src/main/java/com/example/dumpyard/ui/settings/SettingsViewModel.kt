@@ -26,11 +26,16 @@ class SettingsViewModel(
 
     val maskedKey: StateFlow<String?> = preferences.maskedKeyTail
     val savedModelName: StateFlow<String> = preferences.modelName
+    val wifiOnlyDownloads: StateFlow<Boolean> = preferences.wifiOnlyDownloads
 
     private val _uiState = MutableStateFlow(
         SettingsUiState(modelInput = preferences.modelName.value),
     )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+
+    fun setWifiOnlyDownloads(enabled: Boolean) {
+        preferences.setWifiOnlyDownloads(enabled)
+    }
 
     fun onModelInputChanged(value: String) {
         _uiState.update { it.copy(modelInput = value, modelSavedNotice = null) }
