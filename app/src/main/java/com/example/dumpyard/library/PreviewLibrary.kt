@@ -1,5 +1,10 @@
 package com.example.dumpyard.library
 
+import com.example.dumpyard.data.ClipIntakeStatus
+import com.example.dumpyard.data.DownloadErrorKind
+import com.example.dumpyard.intake.ClipPlatform
+import com.example.dumpyard.intake.classifyClipLink
+
 enum class LibraryCategory(val label: String) {
     AiTools("AI tools"),
     Recipes("Recipes"),
@@ -10,12 +15,26 @@ enum class LibraryCategory(val label: String) {
 enum class ClipKind(val label: String) {
     Reel("Reel"),
     Short("Short"),
+    Video("Video"),
 }
 
 data class SavedClip(
     val id: String,
+    val canonicalId: String = "sample:$id",
     val title: String,
     val snippet: String?,
+    val caption: String? = null,
+    val uploader: String? = null,
+    val hashtags: List<String> = emptyList(),
+    val durationSec: Int? = null,
+    val uploadDate: String? = null,
+    val thumbnailPath: String? = null,
+    val mediaPath: String? = null,
+    val mediaBytes: Long = 0L,
+    val intakeStatus: ClipIntakeStatus = ClipIntakeStatus.SAMPLE,
+    val errorKind: DownloadErrorKind? = null,
+    val errorMessage: String? = null,
+    val retryActionLabel: String? = null,
     val category: LibraryCategory?,
     val kind: ClipKind,
     val timeLabel: String,
@@ -30,7 +49,21 @@ data class SavedClip(
 
 sealed interface ClipLinkStatus {
     data object Empty : ClipLinkStatus
-    data class Ready(val platform: String, val kind: ClipKind, val normalizedUrl: String) : ClipLinkStatus
+    data class Ready(
+        val platform: ClipPlatform,
+        val kind: ClipKind,
+        val videoId: String,
+        val canonicalId: String,
+        val normalizedUrl: String,
+    ) : ClipLinkStatus {
+        val platformLabel: String
+            get() = when {
+                platform == ClipPlatform.INSTAGRAM -> "Instagram Reel"
+                kind == ClipKind.Short -> "YouTube Short"
+                else -> "YouTube Video"
+            }
+    }
+
     data class Unsupported(val reason: String) : ClipLinkStatus
 }
 
@@ -40,45 +73,12 @@ data class SearchMatch(
     val subline: String,
 )
 
-/** Validates a pasted Instagram Reel or public YouTube Short URL with strict host matching. */
-fun parseClipLink(rawUrl: String): ClipLinkStatus {
-    val trimmed = rawUrl.trim()
-    if (trimmed.isEmpty()) return ClipLinkStatus.Empty
-    if (trimmed.any { it.isWhitespace() }) {
-        return ClipLinkStatus.Unsupported("Links cannot contain spaces or line breaks")
-    }
-
-    val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true)
-    ) {
-        trimmed
-    } else {
-        "https://$trimmed"
-    }
-    val lower = withScheme.lowercase()
-
-    return when {
-        Regex("""^https?://(www\.|m\.)?instagram\.com/(reel|reels)/[a-z0-9_-]+/?([?#].*)?$""").matches(lower) -> {
-            ClipLinkStatus.Ready(
-                platform = "Instagram Reel",
-                kind = ClipKind.Reel,
-                normalizedUrl = trimmed,
-            )
-        }
-        Regex("""^https?://(www\.|m\.)?(youtube\.com/shorts/|youtu\.be/)[a-z0-9_-]+/?([?#].*)?$""").matches(lower) -> {
-            ClipLinkStatus.Ready(
-                platform = "YouTube Short",
-                kind = ClipKind.Short,
-                normalizedUrl = trimmed,
-            )
-        }
-        else -> ClipLinkStatus.Unsupported("Only public Instagram Reels or YouTube Shorts work")
-    }
-}
+/** Classifies a pasted Instagram Reel or public YouTube Short/Video URL cleanly. */
+fun parseClipLink(rawUrl: String): ClipLinkStatus = classifyClipLink(rawUrl)
 
 fun ClipLinkStatus.statusText(): String = when (this) {
-    ClipLinkStatus.Empty -> "Paste a Reel or Short URL to check format"
-    is ClipLinkStatus.Ready -> "$platform · Public link ready"
+    ClipLinkStatus.Empty -> "Paste an Instagram Reel, YouTube Short, or YouTube video link"
+    is ClipLinkStatus.Ready -> "$platformLabel · Ready to save"
     is ClipLinkStatus.Unsupported -> reason
 }
 

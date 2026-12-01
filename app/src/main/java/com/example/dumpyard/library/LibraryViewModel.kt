@@ -1,53 +1,40 @@
 package com.example.dumpyard.library
 
 import androidx.lifecycle.ViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.lifecycle.viewModelScope
+import com.example.dumpyard.data.ClipRepository
+import com.example.dumpyard.queue.ClipIntakeManager
+import com.example.dumpyard.queue.IntakeEnqueueResult
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
-/** Session library store preserving preview/queued clips across configuration changes. */
-class LibraryViewModel : ViewModel() {
-    private val _clips = MutableStateFlow(PREVIEW_LIBRARY_CLIPS)
-    val clips: StateFlow<List<SavedClip>> = _clips.asStateFlow()
+/** Reactive Room-backed library store preserving saved links, metadata, and intake retries. */
+class LibraryViewModel(
+    private val repository: ClipRepository,
+    private val intakeManager: ClipIntakeManager,
+) : ViewModel() {
+    val clips: StateFlow<List<SavedClip>> = repository.clipsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** Queues a valid public Reel/Short URL; returns true when newly added or false if duplicate. */
-    fun addClipLink(rawUrl: String): Boolean {
-        val status = parseClipLink(rawUrl)
-        if (status !is ClipLinkStatus.Ready) return false
-        val normalized = status.normalizedUrl
-        val exists = _clips.value.any {
-            it.sourceUrl.equals(normalized, ignoreCase = true)
+    suspend fun addClipLink(rawUrl: String): IntakeEnqueueResult = intakeManager.intakeLink(rawUrl)
+
+    fun retryClip(clipId: String) {
+        viewModelScope.launch {
+            intakeManager.retryClip(clipId)
         }
-        if (exists) return false
-
-        val newClip = SavedClip(
-            id = "pending-${System.nanoTime()}",
-            title = "Queued ${status.kind.label}",
-            snippet = "$normalized (video download ships in Phase 2)",
-            category = null,
-            kind = status.kind,
-            timeLabel = "Just now",
-            isAnalyzing = true,
-            isSample = false,
-            sourceUrl = normalized,
-        )
-        _clips.update { listOf(newClip) + it }
-        return true
     }
 
-    fun removeClip(clip: SavedClip): Int {
-        val idx = _clips.value.indexOf(clip)
-        if (idx >= 0) {
-            _clips.update { current -> current.filterNot { it == clip } }
+    fun removeClip(clip: SavedClip) {
+        viewModelScope.launch {
+            repository.removeClip(clip)
         }
-        return idx
     }
 
-    fun restoreClip(clip: SavedClip, index: Int) {
-        _clips.update { current ->
-            if (current.contains(clip)) current
-            else current.toMutableList().apply { add(index.coerceIn(0, size), clip) }
+    fun restoreClip(clip: SavedClip) {
+        viewModelScope.launch {
+            repository.restoreClip(clip)
         }
     }
 }

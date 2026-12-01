@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,9 @@ import com.example.dumpyard.ui.theme.TextMuted
 import com.example.dumpyard.ui.theme.TextPrimary
 import com.example.dumpyard.ui.theme.TextSecondary
 import org.koin.androidx.compose.koinViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,11 +82,20 @@ fun SettingsScreen(
     val maskedKey by viewModel.maskedKey.collectAsState()
     val savedModel by viewModel.savedModelName.collectAsState()
     val wifiOnly by viewModel.wifiOnlyDownloads.collectAsState()
+    val ytdlpVersion by viewModel.ytdlpVersion.collectAsState()
+    val lastUpdateCheckMs by viewModel.lastYtdlpUpdateCheckMs.collectAsState()
+    val hasCookies by viewModel.hasCookies.collectAsState()
     val uriHandler = LocalUriHandler.current
 
     var expandKeyControls by remember { mutableStateOf(false) }
     var expandModelPicker by remember { mutableStateOf(false) }
+    var expandEngineControls by remember { mutableStateOf(false) }
+    var expandCookiesControls by remember { mutableStateOf(false) }
     var libraryNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshDownloaderVersion()
+    }
 
     val compactKeyMask = maskedKey?.let { tail ->
         val visible = tail.takeLast(4).replace("•", "")
@@ -317,17 +330,62 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel("Downloader")
                 GroupedCard {
+                    val lastCheckText = remember(lastUpdateCheckMs) {
+                        if (lastUpdateCheckMs <= 0L) "Auto-checks weekly and after failures"
+                        else "Checked ${SimpleDateFormat("MMM d", Locale.US).format(Date(lastUpdateCheckMs))} · Auto weekly"
+                    }
                     GroupedRow(
                         label = "yt-dlp engine",
-                        supportingText = "Scheduled for Phase 2 background media intake",
+                        supportingText = lastCheckText,
+                        onClick = { expandEngineControls = !expandEngineControls },
                         trailing = {
                             Text(
-                                text = "Phase 2",
+                                text = ytdlpVersion ?: "Bundled 0.18.1",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextMuted,
                             )
                         },
                     )
+                    AnimatedVisibility(visible = expandEngineControls) {
+                        Column {
+                            HorizontalDivider(color = Hairline)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = viewModel::updateDownloader,
+                                    enabled = !state.isUpdatingDownloader,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, Hairline),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = BgRaised,
+                                        contentColor = TextPrimary,
+                                    ),
+                                ) {
+                                    if (state.isUpdatingDownloader) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 1.5.dp,
+                                            color = TextPrimary,
+                                        )
+                                    } else {
+                                        Text("Update downloader", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                                state.downloaderUpdateMessage?.let { msg ->
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (state.downloaderUpdateIsError) Negative else Positive,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     GroupedRow(
                         label = "Download on Wi-Fi only",
                         showDivider = true,
@@ -339,6 +397,101 @@ fun SettingsScreen(
                             )
                         },
                     )
+                    GroupedRow(
+                        label = "Cookies (advanced fallback)",
+                        supportingText = if (hasCookies) "Encrypted cookies saved for fallback retries" else "Off by default — public Reels work anonymously",
+                        showDivider = true,
+                        onClick = { expandCookiesControls = !expandCookiesControls },
+                        trailing = {
+                            Text(
+                                text = if (hasCookies) "Saved" else "Off",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasCookies) Accent else TextMuted,
+                            )
+                        },
+                    )
+                    AnimatedVisibility(visible = expandCookiesControls) {
+                        Column {
+                            HorizontalDivider(color = Hairline)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "Use Netscape cookies.txt only if anonymous downloads keep asking to log in. Always use a secondary account, never your main account.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                                OutlinedTextField(
+                                    value = state.cookiesInput,
+                                    onValueChange = viewModel::onCookiesInputChanged,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = MonoFont,
+                                        color = TextPrimary,
+                                    ),
+                                    placeholder = {
+                                        Text(
+                                            text = "Paste Netscape cookies.txt",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFont),
+                                            color = TextMuted,
+                                        )
+                                    },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = BgRaised,
+                                        unfocusedContainerColor = BgRaised,
+                                        focusedBorderColor = Accent,
+                                        unfocusedBorderColor = Hairline,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = viewModel::saveCookiesInput,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Hairline),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = BgRaised,
+                                            contentColor = TextPrimary,
+                                        ),
+                                    ) {
+                                        Text("Save cookies", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                    if (hasCookies) {
+                                        OutlinedButton(
+                                            onClick = viewModel::clearCookies,
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, Hairline),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = BgRaised,
+                                                contentColor = Negative,
+                                            ),
+                                        ) {
+                                            Text("Clear", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
+                                }
+                                state.cookiesNotice?.let { msg ->
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (state.cookiesIsError) Negative else Positive,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -348,7 +501,7 @@ fun SettingsScreen(
                     GroupedRow(
                         label = "Categories and tags",
                         onClick = {
-                            libraryNotice = "Custom tag management unlocks once local Room persistence arrives in Phase 2."
+                            libraryNotice = "Custom tag management arrives alongside AI tagging and editing in upcoming phases."
                         },
                         trailing = {
                             AppIcon(kind = AppIconKind.ArrowForward, tint = TextMuted)
@@ -358,7 +511,7 @@ fun SettingsScreen(
                         label = "Export or import backup",
                         showDivider = true,
                         onClick = {
-                            libraryNotice = "Encrypted JSON backup unlocks alongside local clip storage in Phase 2."
+                            libraryNotice = "Full library zip export and import without keys arrives in Phase 7."
                         },
                         trailing = {
                             AppIcon(kind = AppIconKind.ArrowForward, tint = TextMuted)

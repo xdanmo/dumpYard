@@ -17,18 +17,29 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.room.Room
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.dumpyard.ai.GeminiKeyTester
 import com.example.dumpyard.ai.HttpOutcome
+import com.example.dumpyard.data.ClipRepository
+import com.example.dumpyard.data.DumpYardDatabase
+import com.example.dumpyard.downloader.DownloaderUpdateResult
+import com.example.dumpyard.downloader.MediaDownloadResult
+import com.example.dumpyard.downloader.MediaDownloader
+import com.example.dumpyard.downloader.VideoMetadata
 import com.example.dumpyard.library.LibraryViewModel
+import com.example.dumpyard.queue.ClipIntakeManager
+import com.example.dumpyard.queue.NetworkStatusProvider
+import com.example.dumpyard.queue.WorkScheduler
 import com.example.dumpyard.settings.AppPreferences
 import com.example.dumpyard.settings.KeyVault
 import com.example.dumpyard.ui.navigation.DumpYardNavHost
 import com.example.dumpyard.ui.settings.SettingsViewModel
 import com.example.dumpyard.ui.setup.SetupViewModel
 import com.example.dumpyard.ui.theme.DumpYardTheme
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,6 +48,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
 
 /**
  * Full end-to-end instrumentation tests covering real AndroidKeyStore encryption,
@@ -52,14 +64,22 @@ class EndToEndFlowTest {
     private lateinit var context: Context
     private lateinit var keyVault: KeyVault
     private lateinit var preferences: AppPreferences
+    private lateinit var db: DumpYardDatabase
 
     @Before
     fun setUp() {
         context = InstrumentationRegistry.getInstrumentation().targetContext
         context.getSharedPreferences(KeyVault.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(AppPreferences.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        context.deleteDatabase(DumpYardDatabase.DB_NAME)
+        db = Room.inMemoryDatabaseBuilder(context, DumpYardDatabase.DB_NAME.let { DumpYardDatabase::class.java }).build()
         keyVault = KeyVault(context)
         preferences = AppPreferences(context, keyVault)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
     }
 
     @Test
@@ -183,16 +203,45 @@ class EndToEndFlowTest {
 
     @Test
     fun homeAddFilterDetailUndoSearchAskAndSettingsFlowsWorkEndToEnd() {
-        preferences.saveApiKey("AIzaSyEndToEndKey9fK2")
-        val libraryVm = LibraryViewModel()
+        val sharedPrefs = GlobalContext.get().get<AppPreferences>()
+        sharedPrefs.clearCookies()
+        sharedPrefs.setWifiOnlyDownloads(true)
+        sharedPrefs.setModelName(AppPreferences.DEFAULT_MODEL)
+        sharedPrefs.saveApiKey("AIzaSyEndToEndKey9fK2")
+        val repository = ClipRepository(db.clipDao(), preferences)
+        val onlineNet = object : NetworkStatusProvider {
+            override fun isOnline(): Boolean = true
+            override fun isUnmetered(): Boolean = true
+        }
+        val fakeDownloader = object : MediaDownloader {
+            override suspend fun currentVersion(): String = "2026.01.01"
+            override suspend fun updateBinary(): DownloaderUpdateResult = DownloaderUpdateResult.AlreadyUpToDate("2026.01.01")
+            override suspend fun fetchMetadata(url: String, cookiesContent: String?) = VideoMetadata(
+                title = "Fetched Clip", caption = null, uploader = null, hashtags = emptyList(), durationSec = null, uploadDate = null, thumbnailUrl = null,
+            )
+            override suspend fun downloadSmallMp4(url: String, canonicalId: String, cookiesContent: String?) =
+                MediaDownloadResult("", 0L)
+            override suspend fun saveSmallThumbnail(thumbnailUrl: String?, canonicalId: String): String? = null
+        }
+        val intakeManager = ClipIntakeManager(
+            repository = repository,
+            downloader = fakeDownloader,
+            preferences = sharedPrefs,
+            networkStatus = onlineNet,
+            workScheduler = WorkScheduler { _, _ -> },
+        )
+        val libraryVm = LibraryViewModel(repository, intakeManager)
 
         rule.setContent {
             DumpYardTheme {
-                DumpYardNavHost(preferences = preferences, libraryViewModel = libraryVm)
+                DumpYardNavHost(preferences = sharedPrefs, libraryViewModel = libraryVm)
             }
         }
 
-        // 1. Starts directly on Home when key exists
+        // 1. Starts directly on Home when key exists and Room seeds sample preview cards
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Recent (7)").fetchSemanticsNodes().isNotEmpty()
+        }
         rule.onNodeWithText("Recent (7)").assertIsDisplayed()
 
         // 2. Category filtering & toggle back
@@ -200,27 +249,37 @@ class EndToEndFlowTest {
         rule.onNodeWithText("Recipes (1)").assertIsDisplayed()
         rule.onNodeWithText("Plan a week of meals in ten minutes").assertIsDisplayed()
 
-        // 3. Add Reel Modal Sheet: validation + adding resets filter so new queued item shows immediately
+        // 3. Add Reel Modal Sheet: validation + adding resets filter + duplicate link opens existing item
         rule.onNodeWithContentDescription("Add Reel or Short").performClick()
         rule.onNodeWithText("Add a Reel or Short").assertIsDisplayed()
         rule.onNodeWithText("Save link").assertIsNotEnabled()
 
         rule.onNodeWithContentDescription("Clip link input").performTextInput("https://evil.example/?next=instagram.com/reel/abc")
-        rule.onNodeWithText("Only public Instagram Reels or YouTube Shorts work").assertIsDisplayed()
+        rule.onNodeWithText("Only public Instagram Reels, YouTube Shorts, or YouTube videos work").assertIsDisplayed()
         rule.onNodeWithText("Save link").assertIsNotEnabled()
 
         rule.onNodeWithContentDescription("Clear link").performClick()
         rule.onNodeWithContentDescription("Clip link input").performTextInput("https://instagram.com/reel/EndToEnd1")
-        rule.onNodeWithText("Instagram Reel · Public link ready").assertIsDisplayed()
+        rule.onNodeWithText("Instagram Reel · Ready to save").assertIsDisplayed()
         rule.onNodeWithText("Save link").assertIsEnabled()
         rule.onNodeWithText("Save link").performClick()
 
         // Filter auto-cleared to All so newly queued clip appears
-        rule.onNodeWithText("Recent (8)").assertIsDisplayed()
-        rule.onNodeWithText("Queued Reel").assertIsDisplayed()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Recent (8)").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Saved Reel").assertIsDisplayed()
 
-        // 4. Clip Detail -> Remove -> Undo restores item
-        rule.onNodeWithText("Queued Reel").performClick()
+        // Sharing/pasting the same video via mobile URL must NOT duplicate and must open existing item
+        rule.onNodeWithContentDescription("Add Reel or Short").performClick()
+        rule.onNodeWithContentDescription("Clip link input").performTextInput("https://m.instagram.com/reels/EndToEnd1/?igsh=xyz")
+        rule.onNodeWithText("Save link").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Already saved — opening existing item").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithText("Remove").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 4. Detail -> Remove -> Undo restores item
         rule.onNodeWithText("Remove").performClick()
         rule.waitUntil(3000) {
             rule.onAllNodesWithText("Recent (7)").fetchSemanticsNodes().isNotEmpty() &&
@@ -294,10 +353,10 @@ class EndToEndFlowTest {
         rule.onNodeWithText("Gemini").assertIsDisplayed()
         rule.onNodeWithText("••••9fK2").assertIsDisplayed()
 
-        // Library rows surface Phase 2 notice
+        // Library rows surface upcoming phase notice
         rule.onNodeWithText("Categories and tags").performScrollTo()
         rule.onNodeWithText("Categories and tags").performClick()
-        rule.onNodeWithText("Custom tag management unlocks once local Room persistence arrives in Phase 2.").assertIsDisplayed()
+        rule.onNodeWithText("Custom tag management arrives alongside AI tagging and editing in upcoming phases.").assertIsDisplayed()
 
         rule.onNodeWithText("Model").performScrollTo()
         rule.onNodeWithText("Model").performClick()
@@ -320,6 +379,19 @@ class EndToEndFlowTest {
         val persistedPrefs = AppPreferences(context, keyVault)
         assertFalse(persistedPrefs.wifiOnlyDownloads.value)
         assertEquals("gemini-flash-latest", persistedPrefs.modelName.value)
+
+        // Downloader update button & Cookies fallback notice are wired in Settings
+        rule.onNodeWithText("yt-dlp engine").performScrollTo()
+        rule.onNodeWithText("yt-dlp engine").performClick()
+        rule.onNodeWithText("Update downloader").performScrollTo()
+        rule.onNodeWithText("Update downloader").assertIsDisplayed()
+
+        rule.onNodeWithText("Cookies (advanced fallback)").performScrollTo()
+        rule.onNodeWithText("Cookies (advanced fallback)").performClick()
+        rule.onNodeWithText("secondary account", substring = true).performScrollTo()
+        rule.onNodeWithText("secondary account", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Save cookies").performScrollTo()
+        rule.onNodeWithText("Save cookies").assertIsDisplayed()
 
         // Open Replace key and back safely
         rule.onNodeWithText("API key").performScrollTo()

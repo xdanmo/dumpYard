@@ -18,16 +18,42 @@ class KeyVault(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
 
-    fun hasKey(): Boolean = synchronized(lock) {
-        !prefs.getString(KEY_CIPHERTEXT, null).isNullOrBlank() &&
-            !prefs.getString(KEY_IV, null).isNullOrBlank()
-    }
+    fun hasKey(): Boolean = hasEntry(KEY_IV, KEY_CIPHERTEXT)
 
     fun maskedTail(): String? = readKeyForRequest()?.let(::maskKeyTail)
 
-    fun readKeyForRequest(): String? = synchronized(lock) {
-        val ivB64 = prefs.getString(KEY_IV, null) ?: return null
-        val ctB64 = prefs.getString(KEY_CIPHERTEXT, null) ?: return null
+    fun readKeyForRequest(): String? = readSecret(KEY_IV, KEY_CIPHERTEXT)
+
+    fun saveKey(rawKey: String) {
+        val trimmed = rawKey.trim()
+        require(trimmed.isNotEmpty() && trimmed.all { it.code in 0x21..0x7E }) {
+            "API key contains invalid characters."
+        }
+        saveSecret(trimmed, KEY_IV, KEY_CIPHERTEXT)
+    }
+
+    fun clearKey() = clearEntry(KEY_IV, KEY_CIPHERTEXT)
+
+    fun hasCookies(): Boolean = hasEntry(COOKIES_IV, COOKIES_CIPHERTEXT)
+
+    fun readCookiesForRequest(): String? = readSecret(COOKIES_IV, COOKIES_CIPHERTEXT)
+
+    fun saveCookies(rawCookies: String) {
+        val trimmed = rawCookies.trim()
+        require(trimmed.isNotEmpty()) { "Cookies content cannot be empty." }
+        saveSecret(trimmed, COOKIES_IV, COOKIES_CIPHERTEXT)
+    }
+
+    fun clearCookies() = clearEntry(COOKIES_IV, COOKIES_CIPHERTEXT)
+
+    private fun hasEntry(ivKey: String, ctKey: String): Boolean = synchronized(lock) {
+        !prefs.getString(ctKey, null).isNullOrBlank() &&
+            !prefs.getString(ivKey, null).isNullOrBlank()
+    }
+
+    private fun readSecret(ivKey: String, ctKey: String): String? = synchronized(lock) {
+        val ivB64 = prefs.getString(ivKey, null) ?: return null
+        val ctB64 = prefs.getString(ctKey, null) ?: return null
         return runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(
@@ -39,33 +65,27 @@ class KeyVault(context: Context) {
                 .trim()
                 .takeIf { it.isNotEmpty() }
         }.onFailure {
-            // Drop unreadable ciphertext (e.g. invalidated Keystore key) so setup runs cleanly.
-            clearKey()
+            // Drop unreadable ciphertext (e.g. invalidated Keystore key) cleanly.
+            clearEntry(ivKey, ctKey)
         }.getOrNull()
     }
 
-    fun saveKey(rawKey: String) {
-        val trimmed = rawKey.trim()
-        require(trimmed.isNotEmpty() && trimmed.all { it.code in 0x21..0x7E }) {
-            "API key contains invalid characters."
-        }
-        synchronized(lock) {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-            val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-            val ctB64 = Base64.encodeToString(
-                cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8)),
-                Base64.NO_WRAP,
-            )
-            prefs.edit()
-                .putString(KEY_IV, ivB64)
-                .putString(KEY_CIPHERTEXT, ctB64)
-                .commit()
-        }
+    private fun saveSecret(secret: String, ivKey: String, ctKey: String) = synchronized(lock) {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(
+            cipher.doFinal(secret.toByteArray(Charsets.UTF_8)),
+            Base64.NO_WRAP,
+        )
+        prefs.edit()
+            .putString(ivKey, ivB64)
+            .putString(ctKey, ctB64)
+            .commit()
     }
 
-    fun clearKey() = synchronized(lock) {
-        prefs.edit().remove(KEY_IV).remove(KEY_CIPHERTEXT).commit()
+    private fun clearEntry(ivKey: String, ctKey: String) = synchronized(lock) {
+        prefs.edit().remove(ivKey).remove(ctKey).commit()
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -93,6 +113,8 @@ class KeyVault(context: Context) {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val KEY_IV = "iv"
         private const val KEY_CIPHERTEXT = "ct"
+        private const val COOKIES_IV = "cookies_iv"
+        private const val COOKIES_CIPHERTEXT = "cookies_ct"
         private const val GCM_TAG_BITS = 128
     }
 }

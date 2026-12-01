@@ -1,6 +1,7 @@
 package com.example.dumpyard.ui.home
 
 import android.content.ClipboardManager
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -15,6 +16,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,17 +66,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -87,12 +94,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.dumpyard.data.ClipIntakeStatus
+import com.example.dumpyard.data.DownloadErrorKind
+import com.example.dumpyard.downloader.formatDurationLabel
 import com.example.dumpyard.library.ClipLinkStatus
 import com.example.dumpyard.library.LibraryCategory
 import com.example.dumpyard.library.SavedClip
 import com.example.dumpyard.library.parseClipLink
 import com.example.dumpyard.library.searchClips
 import com.example.dumpyard.library.statusText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.dumpyard.ui.common.AccentPrimaryButton
 import com.example.dumpyard.ui.common.AppIcon
 import com.example.dumpyard.ui.common.AppIconKind
@@ -122,9 +134,12 @@ private val EaseOutUi = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 fun HomeScreen(
     clips: List<SavedClip>,
     snackbarHostState: SnackbarHostState,
+    pendingOpenClipId: String? = null,
+    onConsumedOpenClip: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenAsk: (String?) -> Unit,
     onAddClipLink: (String) -> Unit,
+    onRetryClip: (String) -> Unit = {},
     onRemoveClip: (SavedClip) -> Unit,
 ) {
     var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -138,6 +153,14 @@ fun HomeScreen(
     var inspectingClipId by rememberSaveable { mutableStateOf<String?>(null) }
     val inspectingClip = remember(clips, inspectingClipId) {
         inspectingClipId?.let { id -> clips.firstOrNull { it.id == id } }
+    }
+
+    LaunchedEffect(pendingOpenClipId, clips) {
+        if (pendingOpenClipId != null && clips.any { it.id == pendingOpenClipId }) {
+            selectCategory(null)
+            inspectingClipId = pendingOpenClipId
+            onConsumedOpenClip()
+        }
     }
 
     val searchFocusRequester = remember { FocusRequester() }
@@ -596,6 +619,21 @@ fun HomeScreen(
                     inspectingClipId = null
                     onOpenAsk(prompt)
                 },
+                onRetry = if (clip.intakeStatus == ClipIntakeStatus.FAILED ||
+                    clip.intakeStatus == ClipIntakeStatus.METADATA_ONLY
+                ) {
+                    { onRetryClip(clip.id) }
+                } else {
+                    null
+                },
+                onOpenSettings = if (clip.errorKind == DownloadErrorKind.LOGIN_REQUIRED) {
+                    {
+                        inspectingClipId = null
+                        onOpenSettings()
+                    }
+                } else {
+                    null
+                },
                 onRemove = {
                     inspectingClipId = null
                     onRemoveClip(clip)
@@ -643,11 +681,28 @@ private fun CategoryChip(
 }
 
 @Composable
+private fun rememberLocalThumbnail(path: String?): ImageBitmap? {
+    val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = path) {
+        value = if (path.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+            }
+        }
+    }
+    return thumb
+}
+
+@Composable
 private fun MasonryClipCard(
     clip: SavedClip,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val thumb = rememberLocalThumbnail(clip.thumbnailPath)
+    val isFailed = clip.intakeStatus == ClipIntakeStatus.FAILED
+    val needsRetry = isFailed || clip.intakeStatus == ClipIntakeStatus.METADATA_ONLY
     Surface(
         onClick = onClick,
         interactionSource = interaction,
@@ -656,12 +711,30 @@ private fun MasonryClipCard(
             .tactilePress(interaction),
         shape = RoundedCornerShape(20.dp),
         color = BgCard,
-        border = BorderStroke(1.dp, if (clip.isAnalyzing) Accent.copy(alpha = 0.35f) else Hairline),
+        border = BorderStroke(
+            1.dp,
+            when {
+                isFailed -> Negative.copy(alpha = 0.45f)
+                clip.isAnalyzing -> Accent.copy(alpha = 0.35f)
+                else -> Hairline
+            },
+        ),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            thumb?.let { bitmap ->
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                )
+            }
             Text(
                 text = clip.title,
                 style = MaterialTheme.typography.titleMedium,
@@ -676,16 +749,29 @@ private fun MasonryClipCard(
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val tagLabel = if (clip.isAnalyzing) "Queued (Phase 2)" else clip.category?.label.orEmpty()
+                val tagLabel = when (clip.intakeStatus) {
+                    ClipIntakeStatus.QUEUED -> "Queued"
+                    ClipIntakeStatus.FETCHING_METADATA -> "Fetching info…"
+                    ClipIntakeStatus.DOWNLOADING -> "Downloading…"
+                    ClipIntakeStatus.METADATA_ONLY -> "Metadata saved · Retry"
+                    ClipIntakeStatus.FAILED -> clip.retryActionLabel ?: "Tap to retry"
+                    ClipIntakeStatus.READY -> clip.category?.label ?: "Video saved"
+                    ClipIntakeStatus.SAMPLE -> clip.category?.label.orEmpty()
+                }
                 if (tagLabel.isNotEmpty()) {
                     Text(
                         text = tagLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (clip.isAnalyzing) Accent else TextMuted,
+                        color = when {
+                            isFailed -> Negative
+                            clip.isAnalyzing || needsRetry -> Accent
+                            else -> TextMuted
+                        },
                     )
                 }
+                val dur = formatDurationLabel(clip.durationSec)
                 Text(
-                    text = clip.timeLabel,
+                    text = if (dur != null) "${clip.timeLabel} · $dur" else clip.timeLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted,
                 )
@@ -778,7 +864,7 @@ private fun AddReelModalSheet(
                     decorationBox = { innerTextField ->
                         if (urlInput.isEmpty()) {
                             Text(
-                                text = "instagram.com/reel/... or youtube.com/shorts/...",
+                                text = "instagram.com/reel/..., youtube.com/shorts/..., or youtu.be/...",
                                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                                 color = TextMuted,
                                 maxLines = 1,
@@ -843,7 +929,7 @@ private fun AddReelModalSheet(
             )
 
             Text(
-                text = "Validates the public link now and queues a preview card. Automated video download and Gemini extraction ship in Phase 2.",
+                text = "Fetches metadata (caption, creator, hashtags, thumbnail) first, then downloads a compact MP4 locally.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
             )
@@ -858,7 +944,7 @@ private fun AddReelModalSheet(
             )
 
             Text(
-                text = "Instagram Reels & YouTube Shorts share target coming in Phase 2",
+                text = "Or share directly from Instagram & YouTube using Save to dumpYard",
                 style = MaterialTheme.typography.labelMedium,
                 color = TextMuted,
                 textAlign = TextAlign.Center,
@@ -874,9 +960,12 @@ internal fun ClipDetailModalSheet(
     clip: SavedClip,
     onDismiss: () -> Unit,
     onAskAbout: () -> Unit,
+    onRetry: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val thumb = rememberLocalThumbnail(clip.thumbnailPath)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -901,15 +990,36 @@ internal fun ClipDetailModalSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val badgeLabel = clip.category?.label ?: when (clip.intakeStatus) {
+                    ClipIntakeStatus.QUEUED -> "Queued"
+                    ClipIntakeStatus.FETCHING_METADATA -> "Fetching metadata"
+                    ClipIntakeStatus.DOWNLOADING -> "Downloading video"
+                    ClipIntakeStatus.METADATA_ONLY -> "Metadata saved"
+                    ClipIntakeStatus.FAILED -> "Retry needed"
+                    ClipIntakeStatus.READY -> "${clip.kind.label} saved"
+                    ClipIntakeStatus.SAMPLE -> clip.kind.label
+                }
                 Text(
-                    text = clip.category?.label ?: if (clip.isAnalyzing) "Queued clip" else clip.kind.label,
+                    text = badgeLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = TextSecondary,
+                    color = if (clip.intakeStatus == ClipIntakeStatus.FAILED) Negative else TextSecondary,
                 )
                 Text(
                     text = "· ${clip.timeLabel}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted,
+                )
+            }
+
+            thumb?.let { bitmap ->
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = "Saved clip thumbnail",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .clip(RoundedCornerShape(16.dp)),
                 )
             }
 
@@ -919,12 +1029,106 @@ internal fun ClipDetailModalSheet(
                 color = TextPrimary,
             )
 
+            val metaParts = buildList {
+                clip.uploader?.let { add(it) }
+                formatDurationLabel(clip.durationSec)?.let { add(it) }
+                clip.uploadDate?.takeIf { !clip.isSample }?.let { add(it) }
+                if (clip.mediaBytes > 0L) {
+                    add(String.format(java.util.Locale.US, "%.1f MB mp4", clip.mediaBytes / 1_048_576.0))
+                }
+            }
+            if (metaParts.isNotEmpty()) {
+                Text(
+                    text = metaParts.joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextMuted,
+                )
+            }
+
+            clip.errorMessage?.let { err ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = BgRaised,
+                    border = BorderStroke(
+                        1.dp,
+                        if (clip.intakeStatus == ClipIntakeStatus.METADATA_ONLY) Accent.copy(alpha = 0.45f) else Negative.copy(alpha = 0.55f),
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            onRetry?.let { retry ->
+                                OutlinedButton(
+                                    onClick = retry,
+                                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, HairlineStrong),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = BgCard,
+                                        contentColor = Accent,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = clip.retryActionLabel ?: "Retry now",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+                            onOpenSettings?.let { openSettings ->
+                                OutlinedButton(
+                                    onClick = openSettings,
+                                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, Hairline),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = BgCard,
+                                        contentColor = TextPrimary,
+                                    ),
+                                ) {
+                                    Text("Settings", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             clip.snippet?.let { snippet ->
                 Text(
                     text = snippet,
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
+            }
+
+            if (clip.hashtags.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    clip.hashtags.forEach { tag ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = BgRaised,
+                            border = BorderStroke(1.dp, Hairline),
+                        ) {
+                            Text(
+                                text = "#$tag",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             if (clip.tools.isNotEmpty()) {

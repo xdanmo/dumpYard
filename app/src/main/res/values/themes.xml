@@ -3,4 +3,9 @@
     <style name="Theme.DumpYard" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#141415</item>
     </style>
+
+    <style name="Theme.DumpYard.ShareReceiver" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

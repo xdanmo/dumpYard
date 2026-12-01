@@ -11,10 +11,13 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavType
@@ -23,6 +26,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.dumpyard.library.LibraryViewModel
+import com.example.dumpyard.queue.IntakeEnqueueResult
 import com.example.dumpyard.settings.AppPreferences
 import com.example.dumpyard.ui.ask.AskScreen
 import com.example.dumpyard.ui.home.HomeScreen
@@ -52,6 +56,8 @@ private object Routes {
 fun DumpYardNavHost(
     preferences: AppPreferences = koinInject(),
     libraryViewModel: LibraryViewModel = koinViewModel(),
+    externalOpenClipId: String? = null,
+    onConsumedExternalClip: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val clips by libraryViewModel.clips.collectAsState()
@@ -60,6 +66,14 @@ fun DumpYardNavHost(
     val reducedMotion = LocalReducedMotion.current
     val startDestination = remember {
         if (preferences.hasKey.value) Routes.HOME else Routes.SETUP
+    }
+    var pendingOpenClipId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(externalOpenClipId) {
+        if (externalOpenClipId != null) {
+            pendingOpenClipId = externalOpenClipId
+            onConsumedExternalClip()
+        }
     }
 
     val popBackSafe: () -> Unit = {
@@ -129,6 +143,8 @@ fun DumpYardNavHost(
             HomeScreen(
                 clips = clips,
                 snackbarHostState = snackbarHostState,
+                pendingOpenClipId = pendingOpenClipId,
+                onConsumedOpenClip = { pendingOpenClipId = null },
                 onOpenSettings = {
                     navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
                 },
@@ -136,27 +152,39 @@ fun DumpYardNavHost(
                     navController.navigate(Routes.ask(prompt)) { launchSingleTop = true }
                 },
                 onAddClipLink = { rawUrl ->
-                    val added = libraryViewModel.addClipLink(rawUrl)
                     scope.launch {
                         snackbarHostState.currentSnackbarData?.dismiss()
-                        snackbarHostState.showSnackbar(
-                            if (added) "Link queued in preview library" else "Link already queued in preview",
-                        )
+                        when (val result = libraryViewModel.addClipLink(rawUrl)) {
+                            is IntakeEnqueueResult.Queued -> {
+                                val msg = when {
+                                    result.offlineSaved -> "Offline — item saved locally for retry"
+                                    result.waitingWifi -> "Saved — waiting for Wi-Fi"
+                                    else -> "Saved — fetching metadata & small video"
+                                }
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                            is IntakeEnqueueResult.Duplicate -> {
+                                pendingOpenClipId = result.existingClip.id
+                                snackbarHostState.showSnackbar("Already saved — opening existing item")
+                            }
+                            is IntakeEnqueueResult.Invalid -> {
+                                snackbarHostState.showSnackbar(result.reason)
+                            }
+                        }
                     }
                 },
+                onRetryClip = { clipId -> libraryViewModel.retryClip(clipId) },
                 onRemoveClip = { removed ->
-                    val idx = libraryViewModel.removeClip(removed)
-                    if (idx >= 0) {
-                        scope.launch {
-                            snackbarHostState.currentSnackbarData?.dismiss()
-                            val res = snackbarHostState.showSnackbar(
-                                message = "Removed \"${removed.title}\"",
-                                actionLabel = "Undo",
-                                duration = SnackbarDuration.Short,
-                            )
-                            if (res == SnackbarResult.ActionPerformed) {
-                                libraryViewModel.restoreClip(removed, idx)
-                            }
+                    libraryViewModel.removeClip(removed)
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val res = snackbarHostState.showSnackbar(
+                            message = "Removed \"${removed.title}\"",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            libraryViewModel.restoreClip(removed)
                         }
                     }
                 },

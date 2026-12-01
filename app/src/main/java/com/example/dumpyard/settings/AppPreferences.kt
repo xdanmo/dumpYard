@@ -26,6 +26,55 @@ class AppPreferences(
     private val _wifiOnlyDownloads = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     val wifiOnlyDownloads: StateFlow<Boolean> = _wifiOnlyDownloads.asStateFlow()
 
+    private val _hasCookies = MutableStateFlow(keyVault.hasCookies())
+    val hasCookies: StateFlow<Boolean> = _hasCookies.asStateFlow()
+
+    private val _ytdlpVersion = MutableStateFlow(prefs.getString(KEY_YTDLP_VERSION, null))
+    val ytdlpVersion: StateFlow<String?> = _ytdlpVersion.asStateFlow()
+
+    private val _lastYtdlpUpdateCheckMs = MutableStateFlow(prefs.getLong(KEY_YTDLP_LAST_CHECK_MS, 0L))
+    val lastYtdlpUpdateCheckMs: StateFlow<Long> = _lastYtdlpUpdateCheckMs.asStateFlow()
+
+    val samplesSeeded: Boolean
+        get() = prefs.getBoolean(KEY_SAMPLES_SEEDED, false)
+
+    var consecutiveDownloadFailures: Int
+        get() = prefs.getInt(KEY_CONSECUTIVE_FAILURES, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_CONSECUTIVE_FAILURES, value.coerceAtLeast(0)).apply()
+        }
+
+    fun markSamplesSeeded() {
+        prefs.edit().putBoolean(KEY_SAMPLES_SEEDED, true).apply()
+    }
+
+    fun recordDownloaderStatus(version: String?, checkedAtMs: Long) {
+        prefs.edit().apply {
+            if (!version.isNullOrBlank()) putString(KEY_YTDLP_VERSION, version)
+            putLong(KEY_YTDLP_LAST_CHECK_MS, checkedAtMs)
+        }.apply()
+        if (!version.isNullOrBlank()) _ytdlpVersion.value = version
+        _lastYtdlpUpdateCheckMs.value = checkedAtMs
+    }
+
+    fun saveCookies(rawCookies: String) {
+        keyVault.saveCookies(rawCookies)
+        _hasCookies.value = true
+    }
+
+    fun clearCookies() {
+        keyVault.clearCookies()
+        _hasCookies.value = false
+    }
+
+    fun readCookiesForRequest(): String? {
+        val secret = keyVault.readCookiesForRequest()
+        if (secret == null && _hasCookies.value) {
+            _hasCookies.value = keyVault.hasCookies()
+        }
+        return secret
+    }
+
     fun setWifiOnlyDownloads(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_WIFI_ONLY, enabled).apply()
         _wifiOnlyDownloads.value = enabled
@@ -63,6 +112,12 @@ class AppPreferences(
         const val PREFS_NAME = "dumpyard_prefs"
         const val KEY_MODEL_NAME = "gemini_model_name"
         const val KEY_WIFI_ONLY = "wifi_only_downloads"
+        private const val KEY_YTDLP_VERSION = "ytdlp_version"
+        private const val KEY_YTDLP_LAST_CHECK_MS = "ytdlp_last_check_ms"
+        private const val KEY_CONSECUTIVE_FAILURES = "consecutive_dl_failures"
+        private const val KEY_SAMPLES_SEEDED = "samples_seeded_v1"
+        const val WEEKLY_UPDATE_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L
+        const val AUTO_UPDATE_FAILURE_THRESHOLD = 3
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         val MODEL_PRESETS = listOf(
             "gemini-3.5-flash-lite",

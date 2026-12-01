@@ -116,7 +116,7 @@ class ScreenRenderVerificationTest {
         rule.onNodeWithContentDescription("Add Reel or Short").performClick()
         rule.onNodeWithText("Add a Reel or Short").assertExists()
         rule.onNodeWithContentDescription("Clip link input").performTextInput("instagram.com/reel/Cx2k9")
-        rule.onNodeWithText("Instagram Reel · Public link ready").assertExists()
+        rule.onNodeWithText("Instagram Reel · Ready to save").assertExists()
         saveScreen("04_add_reel")
     }
 

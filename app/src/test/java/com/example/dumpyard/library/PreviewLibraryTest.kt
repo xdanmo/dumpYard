@@ -1,5 +1,7 @@
 package com.example.dumpyard.library
 
+import com.example.dumpyard.intake.ClipPlatform
+import com.example.dumpyard.intake.extractShareUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -9,25 +11,48 @@ import org.junit.Test
 
 class PreviewLibraryTest {
     @Test
-    fun `parseClipLink accepts instagram reels and youtube shorts and rejects spoofs`() {
-        val ig = parseClipLink("instagram.com/reel/Cx2k9")
-        assertTrue(ig is ClipLinkStatus.Ready)
-        assertEquals(ClipKind.Reel, (ig as ClipLinkStatus.Ready).kind)
+    fun `parseClipLink accepts instagram reels, youtube shorts, and youtube videos while rejecting unsupported types`() {
+        val ig = parseClipLink("instagram.com/reel/Cx2k9") as ClipLinkStatus.Ready
+        assertEquals(ClipPlatform.INSTAGRAM, ig.platform)
+        assertEquals(ClipKind.Reel, ig.kind)
+        assertEquals("instagram:Cx2k9", ig.canonicalId)
+        assertEquals("https://www.instagram.com/reel/Cx2k9/", ig.normalizedUrl)
 
-        val igMobileWithQuery = parseClipLink("https://m.instagram.com/reels/AbC_123/?igsh=xyz")
-        assertTrue(igMobileWithQuery is ClipLinkStatus.Ready)
+        val igMobileShare = parseClipLink("https://m.instagram.com/share/reel/Cx2k9/?igsh=xyz") as ClipLinkStatus.Ready
+        assertEquals(ig.canonicalId, igMobileShare.canonicalId)
 
-        val yt = parseClipLink("https://www.youtube.com/shorts/abcDEF123?feature=share")
-        assertTrue(yt is ClipLinkStatus.Ready)
-        assertEquals(ClipKind.Short, (yt as ClipLinkStatus.Ready).kind)
-
-        val ytShortHost = parseClipLink("https://youtu.be/abcDEF123")
-        assertTrue(ytShortHost is ClipLinkStatus.Ready)
+        val ytShort = parseClipLink("https://www.youtube.com/shorts/abcDEF123?feature=share") as ClipLinkStatus.Ready
+        val ytWatch = parseClipLink("https://m.youtube.com/watch?si=abc&v=abcDEF123") as ClipLinkStatus.Ready
+        val ytShortHost = parseClipLink("https://youtu.be/abcDEF123?t=5") as ClipLinkStatus.Ready
+        assertEquals(ClipKind.Short, ytShort.kind)
+        assertEquals(ClipKind.Video, ytWatch.kind)
+        assertEquals(ClipKind.Video, ytShortHost.kind)
+        assertEquals("youtube:abcDEF123", ytShort.canonicalId)
+        assertEquals(ytShort.canonicalId, ytWatch.canonicalId)
+        assertEquals(ytShort.canonicalId, ytShortHost.canonicalId)
 
         assertEquals(ClipLinkStatus.Empty, parseClipLink("   "))
         assertTrue(parseClipLink("https://evil.example/?next=https://instagram.com/reel/Cx2k9") is ClipLinkStatus.Unsupported)
         assertTrue(parseClipLink("https://instagram.com/reel/") is ClipLinkStatus.Unsupported)
         assertTrue(parseClipLink("https://instagram.com/reel/Cx2k9 extra") is ClipLinkStatus.Unsupported)
+
+        val post = parseClipLink("https://www.instagram.com/p/C9abc123/") as ClipLinkStatus.Unsupported
+        assertTrue(post.reason.contains("posts", ignoreCase = true))
+
+        val story = parseClipLink("https://www.instagram.com/stories/user/12345/") as ClipLinkStatus.Unsupported
+        assertTrue(story.reason.contains("Stories", ignoreCase = true))
+
+        val profile = parseClipLink("https://www.instagram.com/nasa/") as ClipLinkStatus.Unsupported
+        assertTrue(profile.reason.contains("profiles", ignoreCase = true))
+
+        val playlist = parseClipLink("https://www.youtube.com/playlist?list=PL12345") as ClipLinkStatus.Unsupported
+        assertTrue(playlist.reason.contains("playlists", ignoreCase = true))
+    }
+
+    @Test
+    fun `extractShareUrl pulls url out of share sheet prose`() {
+        val raw = "Check out this tip! https://www.instagram.com/reel/AbC_987/?igsh=xyz #ai"
+        assertEquals("https://www.instagram.com/reel/AbC_987/?igsh=xyz", extractShareUrl(raw))
     }
 
     @Test
