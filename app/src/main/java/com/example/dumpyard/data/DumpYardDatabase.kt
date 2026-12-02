@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [ClipEntity::class, ClipFtsEntity::class],
     version = 4,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class DumpYardDatabase : RoomDatabase() {
     abstract fun clipDao(): ClipDao
