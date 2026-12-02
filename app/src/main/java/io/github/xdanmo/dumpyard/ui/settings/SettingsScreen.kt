@@ -35,6 +35,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -105,12 +109,13 @@ fun SettingsScreen(
     var editingTagTarget by remember { mutableStateOf<String?>(null) }
     var tagTargetInput by remember { mutableStateOf("") }
     var diagnosticsCopied by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
         if (uri != null) {
-            viewModel.exportBackup { context.contentResolver.openOutputStream(uri) }
+            viewModel.exportBackup(uri)
         }
     }
 
@@ -118,7 +123,22 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            viewModel.importBackup { context.contentResolver.openInputStream(uri) }
+            viewModel.importBackup(uri)
+        }
+    }
+
+    LaunchedEffect(state.lastSnapshotPath) {
+        if (state.lastSnapshotPath != null) {
+            val result = snackbarHostState.showSnackbar(
+                message = "Previous library saved",
+                actionLabel = "Restore",
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.restoreLastSnapshot()
+            } else {
+                viewModel.dismissSnapshotPrompt()
+            }
         }
     }
 
@@ -138,6 +158,7 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(BgPage),
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -622,8 +643,8 @@ fun SettingsScreen(
                     }
 
                     GroupedRow(
-                        label = "Export or import backup",
-                        supportingText = "Zip archive without API key or cookies",
+                        label = "Export or import library",
+                        supportingText = "Zip of clips, summaries, tags, and vectors (no API key or cookies)",
                         showDivider = true,
                         onClick = { expandBackupControls = !expandBackupControls },
                         trailing = {
@@ -789,6 +810,14 @@ fun SettingsScreen(
                 }
             }
             }
+        }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(16.dp),
+        )
         }
     }
 }

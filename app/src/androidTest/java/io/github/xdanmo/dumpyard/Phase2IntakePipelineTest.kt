@@ -528,8 +528,8 @@ class Phase2IntakePipelineTest {
         assertEquals(DownloaderUpdateResult.AlreadyUpToDate("2026.02.01"), manager.updateDownloader())
         assertEquals(0, preferences.consecutiveDownloadFailures)
 
-        // Importing transient ANALYZING clip must normalize to QUEUED.
-        val importedJson = """{"format_version":2,"clips":[{"canonical_id":"youtube:Imp1","platform":"YOUTUBE","kind":"Short","normalized_url":"https://www.youtube.com/shorts/Imp1","intake_status":"ANALYZING","title":"Imported"}]}"""
+        // Imported rows must ignore file's transient intake_status and derive status strictly from summary presence.
+        val importedJson = """{"format_version":2,"clips":[{"canonical_id":"youtube:ImportTest1","platform":"YOUTUBE","kind":"Short","normalized_url":"https://www.youtube.com/shorts/ImportTest1","intake_status":"ANALYZING","title":"Imported"}]}"""
         val zos = ByteArrayOutputStream()
         java.util.zip.ZipOutputStream(zos).use { zip ->
             zip.putNextEntry(java.util.zip.ZipEntry(BackupManager.ARCHIVE_ENTRY_NAME))
@@ -537,7 +537,9 @@ class Phase2IntakePipelineTest {
             zip.closeEntry()
         }
         BackupManager(repository, manager).importFromZip(ByteArrayInputStream(zos.toByteArray()))
-        assertEquals(ClipIntakeStatus.QUEUED, repository.findByCanonicalId("youtube:Imp1")!!.intakeStatus)
+        val importedClip = repository.findByCanonicalId("youtube:ImportTest1")!!
+        assertEquals(ClipIntakeStatus.FAILED, importedClip.intakeStatus)
+        assertEquals(BackupManager.MISSING_ANALYSIS_MESSAGE, importedClip.errorMessage)
     }
 
     @Test

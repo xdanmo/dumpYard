@@ -179,7 +179,23 @@ class ClipRepository(
     suspend fun deleteTagAcrossClips(tag: String): Int =
         transformTagAcrossClips(tag, replacement = null)
 
+    suspend fun countClips(): Int = dao.countAll()
+
     suspend fun listExportableEntities(): List<ClipEntity> = dao.listAll()
+
+    suspend fun finalizeBackupEmbeddings(pendingSentinel: String, compatible: Boolean, model: String) {
+        if (compatible) {
+            dao.promotePendingEmbeddings(pendingSentinel, model)
+        } else {
+            dao.clearPendingEmbeddings(pendingSentinel)
+        }
+    }
+
+    suspend fun clearAllClips() {
+        dao.clearAll()
+    }
+
+    suspend fun <T> withTransaction(block: suspend () -> T): T = txRunner?.run(block) ?: block()
 
     suspend fun importEntities(entities: List<ClipEntity>): Pair<Int, Int> {
         val block: suspend () -> Pair<Int, Int> = {

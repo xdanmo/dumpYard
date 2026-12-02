@@ -1,5 +1,6 @@
 package io.github.xdanmo.dumpyard.ui.settings
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.xdanmo.dumpyard.BuildConfig
@@ -23,8 +24,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.InputStream
-import java.io.OutputStream
 
 data class SettingsUiState(
     val modelInput: String = "",
@@ -44,6 +43,7 @@ data class SettingsUiState(
     val isBackupBusy: Boolean = false,
     val backupMessage: String? = null,
     val backupIsError: Boolean = false,
+    val lastSnapshotPath: String? = null,
     val diagnosticsText: String = "",
 )
 
@@ -134,16 +134,13 @@ class SettingsViewModel(
         }
     }
 
-    fun exportBackup(openStream: () -> OutputStream?) {
+    fun exportBackup(uri: Uri) {
         val manager = backupManager ?: return
         if (_uiState.value.isBackupBusy) return
         viewModelScope.launch {
             _uiState.update { it.copy(isBackupBusy = true, backupMessage = null, backupIsError = false) }
             runCatchingCancellable {
-                withContext(Dispatchers.IO) {
-                    val out = openStream() ?: error("Could not open backup destination.")
-                    out.use { manager.exportToZip(it) }
-                }
+                manager.exportToUri(uri)
             }.onSuccess { res ->
                 refreshDiagnostics()
                 _uiState.update {
@@ -166,24 +163,29 @@ class SettingsViewModel(
         }
     }
 
-    fun importBackup(openStream: () -> InputStream?) {
+    fun importBackup(uri: Uri) {
         val manager = backupManager ?: return
         if (_uiState.value.isBackupBusy) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBackupBusy = true, backupMessage = null, backupIsError = false) }
+            _uiState.update {
+                it.copy(isBackupBusy = true, backupMessage = null, backupIsError = false, lastSnapshotPath = null)
+            }
             runCatchingCancellable {
-                withContext(Dispatchers.IO) {
-                    val stream = openStream() ?: error("Could not open selected backup file.")
-                    stream.use { manager.importFromZip(it) }
-                }
+                manager.importFromUri(uri)
             }.onSuccess { res ->
                 refreshTags()
                 refreshDiagnostics()
+                val invalidNote = if (res.invalidSkippedCount > 0) {
+                    ", ${res.invalidSkippedCount} rows skipped: invalid link"
+                } else {
+                    ""
+                }
                 _uiState.update {
                     it.copy(
                         isBackupBusy = false,
-                        backupMessage = "Imported ${res.importedCount} clips (${res.skippedCount} duplicates skipped).",
+                        backupMessage = "Imported ${res.importedCount} clips (${res.skippedCount} duplicates$invalidNote).",
                         backupIsError = false,
+                        lastSnapshotPath = res.snapshotPath,
                     )
                 }
             }.onFailure { err ->
@@ -193,10 +195,46 @@ class SettingsViewModel(
                         isBackupBusy = false,
                         backupMessage = err.message ?: "Backup file could not be imported.",
                         backupIsError = true,
+                        lastSnapshotPath = null,
                     )
                 }
             }
         }
+    }
+
+    fun restoreLastSnapshot() {
+        val manager = backupManager ?: return
+        val path = _uiState.value.lastSnapshotPath ?: return
+        if (_uiState.value.isBackupBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBackupBusy = true, lastSnapshotPath = null) }
+            runCatchingCancellable {
+                manager.restoreSnapshot(path)
+            }.onSuccess { res ->
+                refreshTags()
+                refreshDiagnostics()
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        backupMessage = "Restored previous library (${res.importedCount} clips).",
+                        backupIsError = false,
+                    )
+                }
+            }.onFailure { err ->
+                AppDiagnostics.logError("BackupRestore", err)
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        backupMessage = err.message ?: "Could not restore previous library.",
+                        backupIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissSnapshotPrompt() {
+        _uiState.update { it.copy(lastSnapshotPath = null) }
     }
 
     fun refreshDiagnostics() {

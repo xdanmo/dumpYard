@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <!-- API key & cookies live in KeyVault + Android Keystore (device-bound) and are excluded from backups. -->
     <exclude domain="sharedpref" path="dumpyard_key_vault.xml" />
 </full-backup-content>

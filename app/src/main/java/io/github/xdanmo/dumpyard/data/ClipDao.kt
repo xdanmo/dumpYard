@@ -59,6 +59,15 @@ interface ClipDao {
     @Query("SELECT id, searchDocument FROM clips WHERE intakeStatus = 'READY' AND (embedding IS NULL OR embeddingDim != :dim OR embeddingModel IS NULL OR embeddingModel != :model) LIMIT :limit")
     suspend fun findMissingEmbeddings(model: String, dim: Int, limit: Int): List<EmbedWorkRow>
 
+    @Query("UPDATE clips SET embeddingModel = :model WHERE embeddingModel = :pendingSentinel")
+    suspend fun promotePendingEmbeddings(pendingSentinel: String, model: String)
+
+    @Query("UPDATE clips SET embedding = NULL, embeddingDim = NULL, embeddingModel = NULL WHERE embeddingModel = :pendingSentinel")
+    suspend fun clearPendingEmbeddings(pendingSentinel: String)
+
+    @Query("DELETE FROM clips")
+    suspend fun clearAll()
+
     @Query("SELECT * FROM clips WHERE canonicalId = :canonicalId LIMIT 1")
     suspend fun findByCanonicalId(canonicalId: String): ClipEntity?
 

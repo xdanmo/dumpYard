@@ -388,11 +388,11 @@ class EndToEndFlowTest {
         rule.onNodeWithText("Tags").performClick()
 
         // Diagnostics & Backup controls expand cleanly
-        rule.onNodeWithText("Export or import backup").performScrollTo()
-        rule.onNodeWithText("Export or import backup").performClick()
+        rule.onNodeWithText("Export or import library").performScrollTo()
+        rule.onNodeWithText("Export or import library").performClick()
         rule.onNodeWithText("Export zip").performScrollTo()
         rule.onNodeWithText("Export zip").assertIsDisplayed()
-        rule.onNodeWithText("Export or import backup").performClick()
+        rule.onNodeWithText("Export or import library").performClick()
 
         rule.onNodeWithText("Model").performScrollTo()
         rule.onNodeWithText("Model").performClick()

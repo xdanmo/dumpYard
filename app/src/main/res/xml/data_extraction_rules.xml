@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!-- KeyVault prefs + hardware-backed Android Keystore aliases are excluded and device-bound. -->
     <cloud-backup>
         <exclude domain="sharedpref" path="dumpyard_key_vault.xml" />
     </cloud-backup>

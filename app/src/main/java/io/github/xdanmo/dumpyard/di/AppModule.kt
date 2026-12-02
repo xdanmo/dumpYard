@@ -27,6 +27,7 @@ import io.github.xdanmo.dumpyard.ui.setup.SetupViewModel
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
+import java.io.File
 
 val appModule = module {
     single { KeyVault(androidContext()) }
@@ -44,7 +45,15 @@ val appModule = module {
     single<WorkScheduler> { WorkManagerScheduler(androidContext(), get()) }
     single { ClipIntakeManager(get(), get(), get(), get(), get(), get(), get()) }
     single { LibrarySearchEngine(get(), get(), get(), get(), get()) }
-    single { BackupManager(get(), get(), get()) }
+    single {
+        BackupManager(
+            repository = get(),
+            intakeManager = get(),
+            workScheduler = get(),
+            contentResolver = androidContext().contentResolver,
+            snapshotDir = File(androidContext().filesDir, "backups"),
+        )
+    }
     viewModel { LibraryViewModel(get(), get(), get()) }
     viewModel { SetupViewModel(get(), get()) }
     viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get()) }

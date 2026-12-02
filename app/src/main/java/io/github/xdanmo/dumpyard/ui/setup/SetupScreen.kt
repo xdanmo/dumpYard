@@ -322,7 +322,7 @@ fun SetupScreen(
             )
 
             Text(
-                text = "Shared videos are analyzed by Google Gemini using your own key (free-tier data handling differs from paid). Public content, personal use only — no analytics or tracking.",
+                text = "Shared videos are analyzed by Google Gemini using your own key (free-tier data handling differs from paid). Your library is included in Android's encrypted device backup; your API key and cookies are not.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextMuted,
             )
