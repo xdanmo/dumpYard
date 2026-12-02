@@ -58,8 +58,7 @@ fun classifyDownloadError(rawError: String?, isOnline: Boolean): DownloadFailure
             retryActionLabel = "Retry now",
         )
         "does not pass filter" in lower ||
-            "larger than max-filesize" in lower ||
-            "without producing a video file" in lower -> DownloadFailureInfo(
+            "larger than max-filesize" in lower -> DownloadFailureInfo(
             kind = DownloadErrorKind.UNSUPPORTED,
             message = "This video is longer than 15 minutes (or larger than 150 MB).",
             retryActionLabel = "Retry now",

@@ -59,8 +59,12 @@ class DownloaderModelsTest {
         assertEquals(DownloadErrorKind.UNSUPPORTED, oversized.kind)
         assertTrue(oversized.message.contains("15 minutes", ignoreCase = true))
 
-        val tooLong = classifyDownloadError("WARNING: Video does not pass filter (duration <= 900)", isOnline = true)
+        val tooLong = classifyDownloadError("WARNING: Video does not pass filter (duration <=? 900)", isOnline = true)
         assertEquals(DownloadErrorKind.UNSUPPORTED, tooLong.kind)
+        assertTrue(tooLong.message.contains("15 minutes", ignoreCase = true))
+
+        val genericMissingFile = classifyDownloadError("Download completed without producing a video file.", isOnline = true)
+        assertEquals(DownloadErrorKind.UNKNOWN, genericMissingFile.kind)
 
         val igImagePost = classifyDownloadError("ERROR: [Instagram] Abc: There is no video in this post", isOnline = true)
         assertEquals(DownloadErrorKind.UNSUPPORTED, igImagePost.kind)

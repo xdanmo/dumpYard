@@ -84,14 +84,15 @@ class YtDlpDownloader(
 
         // Sort by compact resolution (res:480 matches smallest edge on portrait Reels) and prefer muxed audio+video without throwing on codec-less single files.
         val targetTemplate = File(tempDir, "$safeName.%(ext)s").absolutePath
-        withCookiesFile(cookiesContent) { cookieFile ->
+        val response = withCookiesFile(cookiesContent) { cookieFile ->
             val request = YoutubeDLRequest(url).apply {
                 addOption("--no-playlist")
                 addOption("--no-write-info-json")
                 addOption("--socket-timeout", "25")
                 addOption("--retries", "2")
                 addOption("--max-filesize", MAX_FILESIZE)
-                addOption("--match-filter", "duration <= $MAX_DURATION_SEC")
+                // Optional `<=?` passes when Instagram omits duration metadata while still enforcing <= 15m when present.
+                addOption("--match-filter", "duration <=? $MAX_DURATION_SEC")
                 addOption("-S", "res:480,ext:mp4:m4a")
                 addOption("-f", "bv*+ba[ext=m4a]/bv*+ba/b[acodec!=none]/b")
                 addOption("--merge-output-format", "mp4")
@@ -102,7 +103,13 @@ class YtDlpDownloader(
         }
         val downloaded = tempDir.listFiles { f -> f.isFile && f.name.startsWith("$safeName.") && f.length() > 0L }
             ?.maxByOrNull { it.length() }
-            ?: throw IllegalStateException("Download completed without producing a video file.")
+            ?: throw IllegalStateException(
+                listOf(response.err, response.out)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                    .trim()
+                    .ifEmpty { "Download completed without producing a video file." },
+            )
         TempVideoDownload(filePath = downloaded.absolutePath, hasAudioTrack = hasAudioTrack(downloaded))
     }
 
