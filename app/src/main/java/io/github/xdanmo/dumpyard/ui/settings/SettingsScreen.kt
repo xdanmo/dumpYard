@@ -669,8 +669,8 @@ fun SettingsScreen(
                         label = "Ask AI context clips",
                         supportingText = "Top matching clips included per question ($askContextLimit)",
                         showDivider = true,
-                        trailing = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        bottomContent = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AppPreferences.ASK_CONTEXT_OPTIONS.forEach { count ->
                                     val selected = count == askContextLimit
                                     MiniActionChip(

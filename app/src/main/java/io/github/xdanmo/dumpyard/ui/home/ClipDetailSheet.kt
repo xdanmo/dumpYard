@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -38,12 +38,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xdanmo.dumpyard.data.ClipEditDraft
@@ -52,6 +54,7 @@ import io.github.xdanmo.dumpyard.library.SavedClip
 import io.github.xdanmo.dumpyard.ui.common.AccentPrimaryButton
 import io.github.xdanmo.dumpyard.ui.common.AppIcon
 import io.github.xdanmo.dumpyard.ui.common.AppIconKind
+import io.github.xdanmo.dumpyard.ui.common.QuietSheetDragHandle
 import io.github.xdanmo.dumpyard.ui.common.SectionLabel
 import io.github.xdanmo.dumpyard.ui.theme.Accent
 import io.github.xdanmo.dumpyard.ui.theme.BgCard
@@ -80,6 +83,7 @@ internal fun ClipDetailModalSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val uriHandler = LocalUriHandler.current
     var isEditing by rememberSaveable(clip.id) { mutableStateOf(false) }
+    val maxContentHeight = ((LocalConfiguration.current.screenHeightDp * 0.75f).dp - 24.dp).coerceAtLeast(240.dp)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -87,13 +91,12 @@ internal fun ClipDetailModalSheet(
         containerColor = BgCard,
         contentColor = TextPrimary,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(color = BgRaised)
-        },
+        dragHandle = { QuietSheetDragHandle() },
     ) {
         if (isEditing && onSaveEdits != null) {
             ClipEditContent(
                 clip = clip,
+                maxHeight = maxContentHeight,
                 onCancel = { isEditing = false },
                 onSave = { draft ->
                     onSaveEdits(draft)
@@ -104,8 +107,9 @@ internal fun ClipDetailModalSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .heightIn(max = maxContentHeight)
                     .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -383,6 +387,7 @@ internal fun ClipDetailModalSheet(
 @Composable
 private fun ClipEditContent(
     clip: SavedClip,
+    maxHeight: Dp,
     onCancel: () -> Unit,
     onSave: (ClipEditDraft) -> Unit,
 ) {
@@ -403,9 +408,10 @@ private fun ClipEditContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = maxHeight)
             .imePadding()
-            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(horizontal = 12.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

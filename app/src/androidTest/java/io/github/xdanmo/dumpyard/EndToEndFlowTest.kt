@@ -1,6 +1,10 @@
 package io.github.xdanmo.dumpyard
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -8,6 +12,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -17,6 +22,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.room.Room
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -41,7 +47,10 @@ import io.github.xdanmo.dumpyard.ui.DEBUG_PREVIEW_CLIPS
 import io.github.xdanmo.dumpyard.downloader.DownloaderUpdateResult
 import io.github.xdanmo.dumpyard.downloader.MediaDownloader
 import io.github.xdanmo.dumpyard.downloader.TempVideoDownload
+import io.github.xdanmo.dumpyard.library.ClipKind
 import io.github.xdanmo.dumpyard.library.LibraryViewModel
+import io.github.xdanmo.dumpyard.library.SavedClip
+import io.github.xdanmo.dumpyard.ui.home.HomeScreen
 import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
 import io.github.xdanmo.dumpyard.queue.NetworkStatusProvider
 import io.github.xdanmo.dumpyard.queue.WorkScheduler
@@ -283,7 +292,7 @@ class EndToEndFlowTest {
         rule.onAllNodesWithText("Plan a week of meals in ten minutes").fetchSemanticsNodes().isEmpty().let { assertTrue(it) }
 
         // 3. Add Reel Modal Sheet: validation + adding resets filter + duplicate link opens existing item
-        rule.onNodeWithContentDescription("Add Reel or Short").performClick()
+        rule.onNodeWithText("dump").performClick()
         rule.onNodeWithText("Add a Reel or Short").assertIsDisplayed()
         rule.onNodeWithText("Save link").assertIsNotEnabled()
 
@@ -304,7 +313,7 @@ class EndToEndFlowTest {
         rule.onNodeWithText("Saved Reel").assertIsDisplayed()
 
         // Sharing/pasting the same video via mobile URL must NOT duplicate and must open existing item
-        rule.onNodeWithContentDescription("Add Reel or Short").performClick()
+        rule.onNodeWithText("dump").performClick()
         rule.onNodeWithContentDescription("Clip link input").performTextInput("https://m.instagram.com/reels/EndToEnd1/?igsh=xyz")
         rule.onNodeWithText("Save link").performClick()
         rule.waitUntil(3000) {
@@ -329,7 +338,7 @@ class EndToEndFlowTest {
         rule.onNodeWithText("Search").performClick()
         rule.waitUntil(3000) {
             rule.onAllNodesWithContentDescription("Settings").fetchSemanticsNodes().isEmpty() &&
-                rule.onAllNodesWithContentDescription("Add Reel or Short").fetchSemanticsNodes().isEmpty()
+                rule.onAllNodesWithContentDescription("Ask AI").fetchSemanticsNodes().isEmpty()
         }
         val expandedSearchWidth = rule.onNodeWithContentDescription("Search input").fetchSemanticsNode().boundsInRoot.width
         assertTrue(expandedSearchWidth > collapsedSearchWidth)
@@ -374,11 +383,11 @@ class EndToEndFlowTest {
             rule.onAllNodesWithText("Free background remover for photos").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Closing inline Home Search restores Settings + Add buttons and full library
+        // Closing inline Home Search restores Settings + Ask AI buttons and full library
         rule.onNodeWithContentDescription("Close search").performClick()
         rule.waitUntil(3000) {
             rule.onAllNodesWithContentDescription("Settings").fetchSemanticsNodes().isNotEmpty() &&
-                rule.onAllNodesWithContentDescription("Add Reel or Short").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithContentDescription("Ask AI").fetchSemanticsNodes().isNotEmpty() &&
                 rule.onAllNodesWithText("Saved Reel").fetchSemanticsNodes().isNotEmpty()
         }
 
@@ -523,5 +532,68 @@ class EndToEndFlowTest {
         } finally {
             immediateScope.cancel()
         }
+    }
+
+    @Test
+    fun longPressDumpReadsClipboardValidatesWrongLinkAndDetailSheetCapsAt75Percent() {
+        val longClip = SavedClip(
+            id = "instagram:TallDetail1",
+            title = "Long Summary Clip",
+            snippet = List(12) { "Paragraph ${it + 1} with lots of takeaways and detailed notes for testing sheet height cap." }
+                .joinToString("\n\n"),
+            mentions = List(12) { "Tool$it (app) — Long description item $it" },
+            tags = listOf("tools", "productivity", "design"),
+            intakeStatus = ClipIntakeStatus.READY,
+            kind = ClipKind.Reel,
+            timeLabel = "today",
+            sourceUrl = "https://www.instagram.com/reel/TallDetail1/",
+        )
+        var dumpedUrl: String? = null
+        val clips = mutableListOf<SavedClip>()
+
+        rule.setContent {
+            DumpYardTheme {
+                val snackbarHostState = remember { SnackbarHostState() }
+                HomeScreen(
+                    clips = clips + longClip,
+                    snackbarHostState = snackbarHostState,
+                    onOpenSettings = {},
+                    onOpenAsk = {},
+                    onAddClipLink = { dumpedUrl = it },
+                    onRemoveClip = {},
+                )
+            }
+        }
+
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        rule.runOnUiThread {
+            cm.setPrimaryClip(ClipData.newPlainText("bad", "https://example.com/not-a-reel"))
+        }
+        rule.onNodeWithText("dump").performTouchInput { longClick() }
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Only public Instagram Reels/posts", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertNull(dumpedUrl)
+
+        rule.runOnUiThread {
+            cm.setPrimaryClip(ClipData.newPlainText("reel", "Check this out https://www.instagram.com/reel/HoldDump99/"))
+        }
+        rule.onNodeWithText("dump").performTouchInput { longClick() }
+        rule.waitUntil(3000) { dumpedUrl != null }
+        assertEquals("https://www.instagram.com/reel/HoldDump99/", dumpedUrl)
+
+        // Open tall clip in detail sheet and verify sheet stays <= 75% of screen height while scrolling reaches bottom CTA.
+        rule.onNodeWithText("Long Summary Clip").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Mentioned").fetchSemanticsNodes().isNotEmpty()
+        }
+        val sheetTop = rule.onNodeWithText("today").fetchSemanticsNode().boundsInWindow.top
+        val sheetHeightPx = context.resources.displayMetrics.heightPixels - sheetTop
+        assertTrue(
+            "Detail sheet height ($sheetHeightPx px) must stay <= 75% of screen height (${context.resources.displayMetrics.heightPixels} px)",
+            sheetHeightPx <= context.resources.displayMetrics.heightPixels * 0.75f,
+        )
+        rule.onNodeWithText("Ask AI about this").performScrollTo().assertIsDisplayed()
     }
 }

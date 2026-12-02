@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -14,8 +15,10 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -52,6 +55,7 @@ import io.github.xdanmo.dumpyard.ui.theme.BgCardElevated
 import io.github.xdanmo.dumpyard.ui.theme.BgPage
 import io.github.xdanmo.dumpyard.ui.theme.BgRaised
 import io.github.xdanmo.dumpyard.ui.theme.Hairline
+import io.github.xdanmo.dumpyard.ui.theme.HairlineStrong
 import io.github.xdanmo.dumpyard.ui.theme.LocalReducedMotion
 import io.github.xdanmo.dumpyard.ui.theme.OnAccent
 import io.github.xdanmo.dumpyard.ui.theme.TextMuted
@@ -182,6 +186,7 @@ fun GroupedRow(
     showDivider: Boolean = false,
     onClick: (() -> Unit)? = null,
     supportingText: String? = null,
+    bottomContent: (@Composable () -> Unit)? = null,
     trailing: @Composable () -> Unit = {},
 ) {
     Column {
@@ -215,9 +220,30 @@ fun GroupedRow(
                         color = TextMuted,
                     )
                 }
+                if (bottomContent != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    bottomContent()
+                }
             }
             trailing()
         }
+    }
+}
+
+/** Non-interactive bottom-sheet drag indicator pill with no touch highlight or ripple. */
+@Composable
+fun QuietSheetDragHandle() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 36.dp, height = 4.dp)
+                .background(HairlineStrong, RoundedCornerShape(2.dp)),
+        )
     }
 }
 

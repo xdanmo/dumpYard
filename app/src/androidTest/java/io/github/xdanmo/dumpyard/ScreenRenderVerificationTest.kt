@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -22,6 +23,7 @@ import io.github.xdanmo.dumpyard.ui.home.HomeScreen
 import io.github.xdanmo.dumpyard.ui.settings.SettingsScreen
 import io.github.xdanmo.dumpyard.ui.setup.SetupScreen
 import io.github.xdanmo.dumpyard.ui.theme.DumpYardTheme
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -83,8 +85,8 @@ class ScreenRenderVerificationTest {
         }
         rule.onNodeWithContentDescription("Settings").assertExists()
         rule.onNodeWithText("Search").assertExists()
-        rule.onNodeWithContentDescription("Add Reel or Short").assertExists()
-        rule.onNodeWithText("Ask AI about saved...").assertExists()
+        rule.onNodeWithContentDescription("Ask AI").assertExists()
+        rule.onNodeWithText("dump").assertExists()
         rule.onNodeWithText("Free background remover for photos").assertExists()
         saveScreen("01_home_feed")
 
@@ -113,7 +115,7 @@ class ScreenRenderVerificationTest {
                 )
             }
         }
-        rule.onNodeWithContentDescription("Add Reel or Short").performClick()
+        rule.onNodeWithText("dump").performClick()
         rule.onNodeWithText("Add a Reel or Short").assertExists()
         rule.onNodeWithContentDescription("Clip link input").performTextInput("instagram.com/reel/Cx2k9")
         rule.onNodeWithText("Instagram Reel · Ready to analyze").assertExists()
@@ -139,7 +141,7 @@ class ScreenRenderVerificationTest {
         rule.onNodeWithText("Search").performClick()
         rule.waitUntil(3000) {
             rule.onAllNodesWithContentDescription("Settings").fetchSemanticsNodes().isEmpty() &&
-                rule.onAllNodesWithContentDescription("Add Reel or Short").fetchSemanticsNodes().isEmpty()
+                rule.onAllNodesWithContentDescription("Ask AI").fetchSemanticsNodes().isEmpty()
         }
         rule.onNodeWithContentDescription("Search input").performTextInput("background remo")
         rule.onNodeWithText("Free background remover for photos").assertExists()
@@ -180,6 +182,35 @@ class ScreenRenderVerificationTest {
         rule.onNodeWithText("Local workspace").assertDoesNotExist()
         rule.onNodeWithText("Gemini").assertExists()
         rule.onNodeWithText("Download on Wi-Fi only").assertExists()
+        rule.onNodeWithText("5").performScrollTo()
+        val supportBounds = rule.onNodeWithText("Top matching clips included per question (5)")
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val chipBounds = rule.onNodeWithText("5").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Expected chip ($chipBounds) below text ($supportBounds)",
+            chipBounds.top >= supportBounds.bottom - 1f,
+        )
         saveScreen("05_profile_settings")
+    }
+
+    @Test
+    fun renderEmptyHome() {
+        rule.setContent {
+            DumpYardTheme {
+                val snackbarHostState = remember { SnackbarHostState() }
+                HomeScreen(
+                    clips = emptyList(),
+                    snackbarHostState = snackbarHostState,
+                    onOpenSettings = {},
+                    onOpenAsk = {},
+                    onAddClipLink = {},
+                    onRemoveClip = {},
+                )
+            }
+        }
+        rule.onNodeWithText("Your dumpYard is empty.").assertExists()
+        rule.onNodeWithText("dump").assertExists()
+        rule.onNodeWithText("Add link").assertDoesNotExist()
     }
 }

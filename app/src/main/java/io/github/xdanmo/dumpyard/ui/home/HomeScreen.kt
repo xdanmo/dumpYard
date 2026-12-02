@@ -1,6 +1,7 @@
 package io.github.xdanmo.dumpyard.ui.home
 
 import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -13,10 +14,12 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,7 +49,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -63,10 +65,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -88,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import io.github.xdanmo.dumpyard.data.ClipEditDraft
 import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
 import io.github.xdanmo.dumpyard.data.DownloadErrorKind
+import io.github.xdanmo.dumpyard.intake.extractShareUrl
 import io.github.xdanmo.dumpyard.library.ClipLinkStatus
 import io.github.xdanmo.dumpyard.library.SavedClip
 import io.github.xdanmo.dumpyard.library.parseClipLink
@@ -98,6 +103,7 @@ import io.github.xdanmo.dumpyard.ui.common.AccentPrimaryButton
 import io.github.xdanmo.dumpyard.ui.common.AppIcon
 import io.github.xdanmo.dumpyard.ui.common.AppIconKind
 import io.github.xdanmo.dumpyard.ui.common.DumpYardSnackbar
+import io.github.xdanmo.dumpyard.ui.common.QuietSheetDragHandle
 import io.github.xdanmo.dumpyard.ui.common.SquareTileButton
 import io.github.xdanmo.dumpyard.ui.common.tactilePress
 import io.github.xdanmo.dumpyard.ui.theme.Accent
@@ -114,10 +120,11 @@ import io.github.xdanmo.dumpyard.ui.theme.Positive
 import io.github.xdanmo.dumpyard.ui.theme.TextMuted
 import io.github.xdanmo.dumpyard.ui.theme.TextPrimary
 import io.github.xdanmo.dumpyard.ui.theme.TextSecondary
+import kotlinx.coroutines.launch
 
 private val EaseOutUi = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     clips: List<SavedClip>,
@@ -166,6 +173,9 @@ fun HomeScreen(
         }
     }
 
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val reducedMotion = LocalReducedMotion.current
@@ -404,12 +414,34 @@ fun HomeScreen(
                 ) {
                     Row {
                         Spacer(modifier = Modifier.width(8.dp))
-                        SquareTileButton(
-                            onClick = { showAddSheet = true },
-                            accent = true,
-                            contentDescription = "Add Reel or Short",
+                        val askInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = { onOpenAsk(searchQuery.trim().ifEmpty { null }) },
+                            interactionSource = askInteraction,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .tactilePress(askInteraction)
+                                .semantics {
+                                    contentDescription = "Ask AI"
+                                    role = Role.Button
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = BgRaised,
+                            border = BorderStroke(1.dp, Hairline),
                         ) {
-                            AppIcon(kind = AppIconKind.Add, tint = OnAccent)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                AppIcon(kind = AppIconKind.ChatBubble, tint = Accent, size = 18.dp)
+                                Text(
+                                    text = "Ask AI",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -438,146 +470,167 @@ fun HomeScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                val columnCount = when {
-                    maxWidth >= 600.dp -> 3
-                    maxWidth >= 320.dp -> 2
-                    else -> 1
-                }
-                LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Fixed(columnCount),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 112.dp),
-                    verticalItemSpacing = 10.dp,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (failedRetryCount > 0 || filterFailedOnly) {
-                        item(key = "retry_all_bar", span = StaggeredGridItemSpan.FullLine) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            ) {
-                                if (filterFailedOnly) {
-                                    Surface(
-                                        onClick = { filterFailedOnly = false },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = BgRaised,
-                                        border = BorderStroke(1.dp, Hairline),
-                                    ) {
-                                        Text(
-                                            text = "Failed only · Show all",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextPrimary,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        )
-                                    }
-                                }
-                                if (failedRetryCount > 0) {
-                                    Surface(
-                                        onClick = onRetryAllFailed,
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = BgRaised,
-                                        border = BorderStroke(1.dp, Negative.copy(alpha = 0.55f)),
-                                    ) {
-                                        Text(
-                                            text = "Retry all ($failedRetryCount)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Accent,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                val showFreshEmpty = clips.isEmpty() && activeQuery.isEmpty() && selectedTagFilter == null && !filterFailedOnly
+                if (showFreshEmpty) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp)
+                            .padding(bottom = 96.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Your dumpYard is empty.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = TextMuted,
+                            textAlign = TextAlign.Center,
+                        )
                     }
-
-                    if (filteredClips.isEmpty()) {
-                        item(key = "empty_state_card", span = StaggeredGridItemSpan.FullLine) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(20.dp),
-                                color = BgCard,
-                                border = BorderStroke(1.dp, Hairline),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(20.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                } else {
+                    val columnCount = when {
+                        maxWidth >= 600.dp -> 3
+                        maxWidth >= 320.dp -> 2
+                        else -> 1
+                    }
+                    LazyVerticalStaggeredGrid(
+                        columns = StaggeredGridCells.Fixed(columnCount),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 112.dp),
+                        verticalItemSpacing = 10.dp,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (failedRetryCount > 0 || filterFailedOnly) {
+                            item(key = "retry_all_bar", span = StaggeredGridItemSpan.FullLine) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                                 ) {
-                                    Text(
-                                        text = when {
-                                            activeQuery.isNotEmpty() -> "No exact word match for \"$activeQuery\"."
-                                            selectedTagFilter != null -> "No #$selectedTagFilter clips yet"
-                                            else -> "Your library is empty"
-                                        },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = TextPrimary,
-                                    )
-                                    Text(
-                                        text = if (activeQuery.isNotEmpty()) {
-                                            "Try another keyword or ask AI directly."
-                                        } else {
-                                            "Add a public video link to save its title and notes."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (activeQuery.isNotEmpty()) {
-                                            OutlinedButton(
-                                                onClick = { searchQuery = "" },
-                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                                                shape = RoundedCornerShape(10.dp),
-                                                border = BorderStroke(1.dp, Hairline),
-                                                colors = ButtonDefaults.outlinedButtonColors(
-                                                    containerColor = BgRaised,
-                                                    contentColor = TextPrimary,
-                                                ),
-                                            ) {
-                                                Text("Clear search", style = MaterialTheme.typography.labelLarge)
-                                            }
-                                        }
-                                        if (selectedTagFilter != null) {
-                                            OutlinedButton(
-                                                onClick = { selectedTagFilter = null },
-                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                                                shape = RoundedCornerShape(10.dp),
-                                                border = BorderStroke(1.dp, Hairline),
-                                                colors = ButtonDefaults.outlinedButtonColors(
-                                                    containerColor = BgRaised,
-                                                    contentColor = TextPrimary,
-                                                ),
-                                            ) {
-                                                Text("Show all", style = MaterialTheme.typography.labelLarge)
-                                            }
-                                        }
+                                    if (filterFailedOnly) {
                                         Surface(
-                                            onClick = {
-                                                if (activeQuery.isNotEmpty()) onOpenAsk(activeQuery) else showAddSheet = true
-                                            },
-                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = Accent,
+                                            onClick = { filterFailedOnly = false },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = BgRaised,
+                                            border = BorderStroke(1.dp, Hairline),
                                         ) {
-                                            Box(
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = if (activeQuery.isNotEmpty()) "Ask AI" else "Add link",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = OnAccent,
-                                                )
-                                            }
+                                            Text(
+                                                text = "Failed only · Show all",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextPrimary,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                    if (failedRetryCount > 0) {
+                                        Surface(
+                                            onClick = onRetryAllFailed,
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = BgRaised,
+                                            border = BorderStroke(1.dp, Negative.copy(alpha = 0.55f)),
+                                        ) {
+                                            Text(
+                                                text = "Retry all ($failedRetryCount)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Accent,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
-                    } else {
-                        gridItems(filteredClips, key = { it.id }) { clip ->
-                            MasonryClipCard(
-                                clip = clip,
-                                onClick = { inspectingClipId = clip.id },
-                            )
+
+                        if (filteredClips.isEmpty()) {
+                            item(key = "empty_state_card", span = StaggeredGridItemSpan.FullLine) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = BgCard,
+                                    border = BorderStroke(1.dp, Hairline),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                activeQuery.isNotEmpty() -> "No exact word match for \"$activeQuery\"."
+                                                selectedTagFilter != null -> "No #$selectedTagFilter clips yet"
+                                                else -> "No failed clips right now"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = TextPrimary,
+                                        )
+                                        Text(
+                                            text = if (activeQuery.isNotEmpty()) {
+                                                "Try another keyword or ask AI directly."
+                                            } else {
+                                                "Clear the active filter to see your saved clips."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (activeQuery.isNotEmpty()) {
+                                                OutlinedButton(
+                                                    onClick = { searchQuery = "" },
+                                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(1.dp, Hairline),
+                                                    colors = ButtonDefaults.outlinedButtonColors(
+                                                        containerColor = BgRaised,
+                                                        contentColor = TextPrimary,
+                                                    ),
+                                                ) {
+                                                    Text("Clear search", style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                            if (selectedTagFilter != null || filterFailedOnly) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        selectedTagFilter = null
+                                                        filterFailedOnly = false
+                                                    },
+                                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(1.dp, Hairline),
+                                                    colors = ButtonDefaults.outlinedButtonColors(
+                                                        containerColor = BgRaised,
+                                                        contentColor = TextPrimary,
+                                                    ),
+                                                ) {
+                                                    Text("Show all", style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                            if (activeQuery.isNotEmpty()) {
+                                                Surface(
+                                                    onClick = { onOpenAsk(activeQuery) },
+                                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = Accent,
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text(
+                                                            text = "Ask AI",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            color = OnAccent,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            gridItems(filteredClips, key = { it.id }) { clip ->
+                                MasonryClipCard(
+                                    clip = clip,
+                                    onClick = { inspectingClipId = clip.id },
+                                )
+                            }
                         }
                     }
                 }
@@ -609,28 +662,52 @@ fun HomeScreen(
                 SnackbarHost(hostState = snackbarHostState) { data ->
                     DumpYardSnackbar(snackbarData = data)
                 }
-                val askInteraction = remember { MutableInteractionSource() }
+                val dumpInteraction = remember { MutableInteractionSource() }
                 Surface(
-                    onClick = { onOpenAsk(searchQuery.trim().ifEmpty { null }) },
-                    interactionSource = askInteraction,
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 52.dp)
-                        .tactilePress(askInteraction),
+                        .tactilePress(dumpInteraction)
+                        .clip(RoundedCornerShape(16.dp))
+                        .combinedClickable(
+                            interactionSource = dumpInteraction,
+                            indication = LocalIndication.current,
+                            onClickLabel = "Add link",
+                            onLongClickLabel = "Paste clipboard link and fetch",
+                            onClick = { showAddSheet = true },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val extracted = extractShareUrl(readClipboardText(context))
+                                val linkStatus = parseClipLink(extracted)
+                                if (linkStatus is ClipLinkStatus.Ready) {
+                                    selectedTagFilter = null
+                                    onAddClipLink(extracted)
+                                } else {
+                                    val errorMsg = when (linkStatus) {
+                                        is ClipLinkStatus.Unsupported -> linkStatus.reason
+                                        ClipLinkStatus.Empty -> "Clipboard has no link to dump."
+                                        is ClipLinkStatus.Ready -> ""
+                                    }
+                                    scope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar(errorMsg)
+                                    }
+                                }
+                            },
+                        ),
                     shape = RoundedCornerShape(16.dp),
-                    color = BgCardElevated,
-                    border = BorderStroke(1.dp, HairlineStrong),
+                    color = Accent,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        AppIcon(kind = AppIconKind.ChatBubble, tint = Accent)
                         Text(
-                            text = "Ask AI about saved...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
+                            text = "dump",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = OnAccent,
                             maxLines = 1,
                         )
                     }
@@ -799,9 +876,7 @@ private fun AddReelModalSheet(
         containerColor = BgCard,
         contentColor = TextPrimary,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(color = BgRaised)
-        },
+        dragHandle = { QuietSheetDragHandle() },
     ) {
         Column(
             modifier = Modifier
@@ -888,10 +963,9 @@ private fun AddReelModalSheet(
                 } else {
                     Surface(
                         onClick = {
-                            val cm = context.getSystemService(ClipboardManager::class.java)
-                            val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                            if (!text.isNullOrBlank()) {
-                                urlInput = text.trim()
+                            val text = readClipboardText(context)
+                            if (text.isNotEmpty()) {
+                                urlInput = text
                                 pasteNotice = null
                             } else {
                                 pasteNotice = "Clipboard has no text link to paste."
@@ -951,4 +1025,9 @@ private fun AddReelModalSheet(
             )
         }
     }
+}
+
+private fun readClipboardText(context: Context): String {
+    val cm = context.getSystemService(ClipboardManager::class.java)
+    return cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
 }
