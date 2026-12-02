@@ -136,22 +136,39 @@ class LibrarySearchEngine(
             }
         }.take(maxRagClips)
 
+        val selectedModel = preferences.modelName.value
         val apiKey = withContext(ioDispatcher) { preferences.readKeyForRequest() }
         val failureReason: ChatFailureReason? = when {
             retrieved.isEmpty() -> null
             !networkStatus.isOnline() -> ChatFailureReason.NETWORK
             apiKey.isNullOrBlank() -> ChatFailureReason.AUTH
             else -> {
-                when (
-                    val res = chatClient.answerQuestion(
+                var res = chatClient.answerQuestion(
+                    question = cleanQuestion,
+                    retrievedClips = retrieved,
+                    historyTurns = historyTurns,
+                    apiKey = apiKey,
+                    model = selectedModel,
+                    onDelta = onStreamDelta,
+                )
+                if (res is ChatClientResult.Failure &&
+                    (res.reason == ChatFailureReason.QUOTA || res.reason == ChatFailureReason.SERVER) &&
+                    !selectedModel.equals(AppPreferences.DEFAULT_MODEL, ignoreCase = true)
+                ) {
+                    AppDiagnostics.log(
+                        "AskFallback",
+                        "Model $selectedModel hit ${res.reason.name}; retrying with ${AppPreferences.DEFAULT_MODEL}",
+                    )
+                    res = chatClient.answerQuestion(
                         question = cleanQuestion,
                         retrievedClips = retrieved,
                         historyTurns = historyTurns,
                         apiKey = apiKey,
-                        model = preferences.modelName.value,
+                        model = AppPreferences.DEFAULT_MODEL,
                         onDelta = onStreamDelta,
                     )
-                ) {
+                }
+                when (res) {
                     is ChatClientResult.Success -> {
                         val cited = res.reply.citedClipIds
                             .mapNotNull { id -> retrieved.firstOrNull { it.id == id } }

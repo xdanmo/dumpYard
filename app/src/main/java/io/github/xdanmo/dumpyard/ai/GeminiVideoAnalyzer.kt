@@ -315,6 +315,7 @@ class GeminiVideoAnalyzer internal constructor(
         val resp = withTransientRetry(
             delaysMs = backoffDelaysMs,
             retryStatuses = setOf(429, 500, 502, 503, 504),
+            canRetryResponse = { r -> r.statusCode != 429 || !r.body.contains("limit: 0", ignoreCase = true) },
         ) {
             transport.request(url = endpoint, method = "POST", body = payload, headers = headers)
         }

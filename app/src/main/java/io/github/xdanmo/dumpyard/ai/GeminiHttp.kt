@@ -14,13 +14,14 @@ internal val DEFAULT_TRANSIENT_HTTP_STATUSES = setOf(500, 502, 503, 504)
 internal suspend fun withTransientRetry(
     delaysMs: List<Long> = listOf(1_000L, 2_000L, 4_000L),
     retryStatuses: Set<Int> = DEFAULT_TRANSIENT_HTTP_STATUSES,
+    canRetryResponse: (TransportResponse) -> Boolean = { true },
     block: suspend () -> TransportResponse,
 ): TransportResponse {
     var attempt = 0
     while (true) {
         try {
             val resp = block()
-            if (resp.statusCode in retryStatuses && attempt < delaysMs.size) {
+            if (resp.statusCode in retryStatuses && attempt < delaysMs.size && canRetryResponse(resp)) {
                 val waitMs = delaysMs[attempt]
                 AppDiagnostics.log("Gemini", "HTTP ${resp.statusCode}, retrying in ${waitMs}ms")
                 delay(waitMs)

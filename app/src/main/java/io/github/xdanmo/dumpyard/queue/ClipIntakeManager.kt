@@ -368,7 +368,9 @@ class ClipIntakeManager(
         } else {
             entity.normalizedUrl
         }
-        val directResult = videoAnalyzer.analyzeYouTubeUrl(directUrl, apiKey, model, existingTags)
+        val directResult = analyzeWithQuotaFallback(model) { activeModel ->
+            videoAnalyzer.analyzeYouTubeUrl(directUrl, apiKey, activeModel, existingTags)
+        }
         if (directResult is VideoAnalysisResult.Failure && directResult.canFallbackDownload) {
             AppDiagnostics.log("Analyze", "YouTube direct failed, falling back to temp download for ${entity.id}")
             return downloadTempThenAnalyze(entity, apiKey, model, existingTags, onStage)
@@ -412,10 +414,30 @@ class ClipIntakeManager(
             }
             onStage("Analyzing with Gemini…")
             repository.markStatus(entity.id, ClipIntakeStatus.ANALYZING)
-            videoAnalyzer.analyzeVideoFile(tempFile, apiKey, model, existingTags)
+            analyzeWithQuotaFallback(model) { activeModel ->
+                videoAnalyzer.analyzeVideoFile(tempFile, apiKey, activeModel, existingTags)
+            }
         } finally {
             runCatching { tempFile.delete() }
         }
+    }
+
+    private suspend fun analyzeWithQuotaFallback(
+        selectedModel: String,
+        runWithModel: suspend (String) -> VideoAnalysisResult,
+    ): VideoAnalysisResult {
+        val primary = runWithModel(selectedModel)
+        if (primary is VideoAnalysisResult.Failure &&
+            primary.errorKind == DownloadErrorKind.GEMINI_QUOTA &&
+            !selectedModel.equals(AppPreferences.DEFAULT_MODEL, ignoreCase = true)
+        ) {
+            AppDiagnostics.log(
+                "Analyze",
+                "Model $selectedModel hit quota/capacity; retrying with ${AppPreferences.DEFAULT_MODEL}",
+            )
+            return runWithModel(AppPreferences.DEFAULT_MODEL)
+        }
+        return primary
     }
 
     suspend fun refreshDownloaderVersion(): String? {

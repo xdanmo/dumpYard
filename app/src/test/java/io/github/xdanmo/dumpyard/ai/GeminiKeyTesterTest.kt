@@ -101,6 +101,16 @@ class GeminiKeyTesterTest {
             secret,
         )
         assertTrue(quota is KeyTestResult.QuotaExceeded)
+        assertFalse((quota as KeyTestResult.QuotaExceeded).detail.contains("Try switching"))
+
+        val otherModelQuota = classifyGeminiResponse(
+            429,
+            """{"error":{"message":"Resource has been exhausted (quota)"}}""",
+            "gemini-3.8-flash",
+            secret,
+        )
+        assertTrue(otherModelQuota is KeyTestResult.QuotaExceeded)
+        assertTrue((otherModelQuota as KeyTestResult.QuotaExceeded).detail.contains("gemini-3.5-flash-lite"))
 
         val server = classifyGeminiResponse(500, "{}", "gemini-3.5-flash-lite", secret)
         assertTrue(server is KeyTestResult.ServiceError)

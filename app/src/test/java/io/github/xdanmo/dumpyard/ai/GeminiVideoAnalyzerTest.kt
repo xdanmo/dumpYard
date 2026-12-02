@@ -250,4 +250,28 @@ class GeminiVideoAnalyzerTest {
         assertFalse(failure.canFallbackDownload)
         assertTrue(failure.message.contains("size or duration", ignoreCase = true))
     }
+
+    @Test
+    fun `gemini 429 limit 0 quota errors fail fast without retry`(): Unit = runBlocking {
+        var calls = 0
+        val transport = object : GeminiMediaTransport {
+            override fun request(url: String, method: String, body: String?, headers: Map<String, String>): TransportResponse {
+                calls += 1
+                return TransportResponse(
+                    429,
+                    """{"error":{"code":429,"message":"Quota exceeded for metric 'Generate Content API' and limit: 0"}}""",
+                )
+            }
+
+            override fun uploadFileBytes(uploadUrl: String, file: File) = TransportResponse(500, "{}")
+        }
+        val res = GeminiVideoAnalyzer(transport, backoffDelaysMs = listOf(1L, 1L)).analyzeYouTubeUrl(
+            "https://www.youtube.com/watch?v=abc12345678",
+            "AIzaSyTestKey1234",
+            "gemini-3.8-flash",
+        )
+        assertTrue(res is VideoAnalysisResult.Failure)
+        assertEquals(DownloadErrorKind.GEMINI_QUOTA, (res as VideoAnalysisResult.Failure).errorKind)
+        assertEquals(1, calls)
+    }
 }

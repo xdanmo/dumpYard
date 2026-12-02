@@ -151,6 +151,7 @@ class AppPreferences(
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         val MODEL_PRESETS = listOf(
             "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
             "gemini-flash-latest",
             "gemini-3.8-flash",
         )

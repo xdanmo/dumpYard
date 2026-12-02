@@ -1,5 +1,6 @@
 package io.github.xdanmo.dumpyard.ai
 
+import io.github.xdanmo.dumpyard.settings.AppPreferences
 import java.io.IOException
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -174,10 +175,15 @@ internal fun classifyGeminiResponse(
     val lower = safeMessage.lowercase()
 
     return when {
-        statusCode == 429 || "quota" in lower || "rate limit" in lower ->
-            KeyTestResult.QuotaExceeded(
-                safeMessage.ifBlank { "Quota exceeded for this key. Try again shortly." },
-            )
+        statusCode == 429 || "quota" in lower || "rate limit" in lower -> {
+            val base = safeMessage.ifBlank { "Quota exceeded for $model. Try again shortly." }
+            val withHint = if (!model.equals(AppPreferences.DEFAULT_MODEL, ignoreCase = true)) {
+                "$base Try switching to ${AppPreferences.DEFAULT_MODEL}."
+            } else {
+                base
+            }
+            KeyTestResult.QuotaExceeded(withHint)
+        }
         statusCode == 404 ->
             KeyTestResult.ModelUnavailable(
                 model = model,

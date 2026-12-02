@@ -11,6 +11,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.xdanmo.dumpyard.ai.ChatClientResult
+import io.github.xdanmo.dumpyard.ai.ChatFailureReason
 import io.github.xdanmo.dumpyard.ai.GeminiVideoAnalysis
 import io.github.xdanmo.dumpyard.ai.LibraryChatClient
 import io.github.xdanmo.dumpyard.ai.RagChatReply
@@ -35,6 +36,7 @@ import io.github.xdanmo.dumpyard.queue.NetworkStatusProvider
 import io.github.xdanmo.dumpyard.queue.ProcessOutcome
 import io.github.xdanmo.dumpyard.queue.WorkScheduler
 import io.github.xdanmo.dumpyard.search.LibrarySearchEngine
+import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.settings.AppPreferences
 import io.github.xdanmo.dumpyard.settings.KeyVault
 import io.github.xdanmo.dumpyard.share.ShareReceiverActivity
@@ -245,9 +247,13 @@ class Phase2IntakePipelineTest {
 
     @Test
     fun bundledYtDlpInitializesAndReportsVersionOnAndroid() = runBlocking {
+        AppDiagnostics.clear()
         val realDownloader = YtDlpDownloader(context)
         val version = realDownloader.currentVersion()
-        assertNotNull("youtubedl-android version should initialize cleanly", version)
+        assertNotNull(
+            "youtubedl-android version should initialize cleanly: ${AppDiagnostics.snapshot().takeLast(5)}",
+            version,
+        )
         assertTrue(version!!.isNotBlank())
     }
 
@@ -636,5 +642,114 @@ class Phase2IntakePipelineTest {
         // When redirect returns null (blocked/timeout), fallback keeps instagram:share_<token>.
         val fallback = manager.intakeLink("https://www.instagram.com/share/TokenBlocked2/") as IntakeEnqueueResult.Queued
         assertEquals("instagram:share_TokenBlocked2", fallback.clip.canonicalId)
+    }
+
+    @Test
+    fun nonDefaultModelFallsBackToDefaultOnQuotaForIntakeAndAskAi(): Unit = runBlocking {
+        preferences.saveApiKey("AIzaSyQuotaFallbackKey")
+        preferences.setModelName("gemini-3.8-flash")
+
+        val onlineNet = object : NetworkStatusProvider {
+            override fun isOnline(): Boolean = true
+            override fun isUnmetered(): Boolean = true
+        }
+        var downloadCalls = 0
+        val tempMp4 = File(context.cacheDir, "ig_quota_fallback.mp4")
+        val downloader = object : MediaDownloader {
+            override suspend fun currentVersion(): String = "2026.02.01"
+            override suspend fun updateBinary(): DownloaderUpdateResult = DownloaderUpdateResult.AlreadyUpToDate("2026.02.01")
+            override suspend fun downloadTempMp4(url: String, canonicalId: String, cookiesContent: String?): TempVideoDownload {
+                downloadCalls += 1
+                tempMp4.writeBytes(ByteArray(1024))
+                return TempVideoDownload(tempMp4.absolutePath, hasAudioTrack = true)
+            }
+            override fun clearTempCache() {}
+        }
+
+        val ytModels = mutableListOf<String>()
+        val fileModels = mutableListOf<String>()
+        val analyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(
+                youtubeUrl: String,
+                apiKey: String,
+                model: String,
+                existingTags: List<String>,
+            ): VideoAnalysisResult {
+                ytModels += model
+                return if (model != AppPreferences.DEFAULT_MODEL) {
+                    VideoAnalysisResult.Failure(DownloadErrorKind.GEMINI_QUOTA, "Quota exhausted", "Retry later")
+                } else {
+                    VideoAnalysisResult.Success(
+                        GeminiVideoAnalysis(
+                            title = "YouTube Quota Fallback",
+                            summary = "Analyzed via fallback flash-lite model.",
+                            mentions = listOf("DumpYard (app)"),
+                            tags = listOf("tools"),
+                        ),
+                    )
+                }
+            }
+
+            override suspend fun analyzeVideoFile(
+                videoFile: File,
+                apiKey: String,
+                model: String,
+                existingTags: List<String>,
+            ): VideoAnalysisResult {
+                assertTrue(videoFile.exists())
+                fileModels += model
+                return if (model != AppPreferences.DEFAULT_MODEL) {
+                    VideoAnalysisResult.Failure(DownloadErrorKind.GEMINI_QUOTA, "Quota exhausted", "Retry later")
+                } else {
+                    VideoAnalysisResult.Success(
+                        GeminiVideoAnalysis(
+                            title = "Reel Quota Fallback",
+                            summary = "Reused downloaded file on fallback model.",
+                            mentions = listOf("ReelApp (app)"),
+                            tags = listOf("design"),
+                        ),
+                    )
+                }
+            }
+        }
+
+        val manager = ClipIntakeManager(repository, downloader, analyzer, preferences, onlineNet, WorkScheduler { _, _ -> })
+        val ytQueued = manager.intakeLink("https://youtu.be/QuotaFall11") as IntakeEnqueueResult.Queued
+        assertEquals(ProcessOutcome.Done, manager.processClip(ytQueued.clip.id))
+        assertEquals(listOf("gemini-3.8-flash", AppPreferences.DEFAULT_MODEL), ytModels)
+        assertEquals(ClipIntakeStatus.READY, repository.findByCanonicalId("youtube:QuotaFall11")!!.intakeStatus)
+
+        val igQueued = manager.intakeLink("https://www.instagram.com/reel/QuotaReel1/") as IntakeEnqueueResult.Queued
+        assertEquals(ProcessOutcome.Done, manager.processClip(igQueued.clip.id))
+        assertEquals(1, downloadCalls)
+        assertEquals(listOf("gemini-3.8-flash", AppPreferences.DEFAULT_MODEL), fileModels)
+        assertEquals(ClipIntakeStatus.READY, repository.findByCanonicalId("instagram:QuotaReel1")!!.intakeStatus)
+        assertFalse(tempMp4.exists())
+
+        val chatModels = mutableListOf<String>()
+        val searchEngine = LibrarySearchEngine(
+            repository = repository,
+            embedder = TextEmbedder { _, _, _ -> null },
+            chatClient = LibraryChatClient { _, retrieved, _, _, model, _ ->
+                chatModels += model
+                if (model != AppPreferences.DEFAULT_MODEL) {
+                    ChatClientResult.Failure(ChatFailureReason.QUOTA)
+                } else {
+                    ChatClientResult.Success(
+                        RagChatReply(
+                            answer = "Grounded via fallback: ${retrieved.first().title}",
+                            citedClipIds = listOf(retrieved.first().id),
+                            followUpSuggestions = emptyList(),
+                        ),
+                    )
+                }
+            },
+            preferences = preferences,
+            networkStatus = onlineNet,
+        )
+        val answer = searchEngine.askQuestion(repository.listAllClips(), "Quota Fallback")
+        assertTrue(answer.usedGemini)
+        assertNull(answer.fallbackReason)
+        assertEquals(listOf("gemini-3.8-flash", AppPreferences.DEFAULT_MODEL), chatModels)
     }
 }

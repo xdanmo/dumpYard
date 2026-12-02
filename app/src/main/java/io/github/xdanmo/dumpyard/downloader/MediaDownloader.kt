@@ -45,20 +45,25 @@ class YtDlpDownloader(
         }
     }
 
+    private fun readInstalledVersion(): String? =
+        YoutubeDL.getInstance().version(context.applicationContext)
+            ?: YoutubeDL.getInstance().versionName(context.applicationContext)
+            ?: YoutubeDL.getInstance()
+                .execute(YoutubeDLRequest(emptyList()).addOption("--version"))
+                .out
+                .trim()
+                .takeIf { it.isNotEmpty() }
+
     override suspend fun currentVersion(): String? = runCatchingCancellable {
         ensureInitialized()
-        withContext(Dispatchers.IO) {
-            YoutubeDL.getInstance().version(context.applicationContext)
-                ?: YoutubeDL.getInstance().versionName(context.applicationContext)
-        }
+        withContext(Dispatchers.IO) { readInstalledVersion() }
     }.onFailure { AppDiagnostics.logError("Downloader", it) }.getOrNull()
 
     override suspend fun updateBinary(): DownloaderUpdateResult = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             ensureInitialized()
             val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, UpdateChannel._STABLE)
-            val ver = YoutubeDL.getInstance().version(context.applicationContext)
-                ?: YoutubeDL.getInstance().versionName(context.applicationContext)
+            val ver = readInstalledVersion()
             when (status) {
                 UpdateStatus.DONE -> DownloaderUpdateResult.Updated(ver)
                 UpdateStatus.ALREADY_UP_TO_DATE, null -> DownloaderUpdateResult.AlreadyUpToDate(ver)
