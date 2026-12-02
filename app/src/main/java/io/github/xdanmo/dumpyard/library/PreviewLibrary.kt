@@ -29,7 +29,12 @@ data class SavedClip(
     val sourceUrl: String? = null,
     val createdAtMs: Long = 0L,
     val hasEmbedding: Boolean = false,
-)
+) {
+    val canRetry: Boolean
+        get() = intakeStatus == ClipIntakeStatus.QUEUED ||
+            intakeStatus == ClipIntakeStatus.WAITING_QUOTA ||
+            intakeStatus == ClipIntakeStatus.FAILED
+}
 
 sealed interface ClipLinkStatus {
     data object Empty : ClipLinkStatus

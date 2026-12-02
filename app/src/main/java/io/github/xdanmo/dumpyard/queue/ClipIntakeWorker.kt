@@ -39,6 +39,8 @@ import java.util.concurrent.TimeUnit
 
 fun interface WorkScheduler {
     fun enqueueIntake(clipId: String, wifiOnly: Boolean)
+    fun replaceIntake(clipId: String, wifiOnly: Boolean) = enqueueIntake(clipId, wifiOnly)
+    fun cancelIntake(clipId: String) {}
     fun enqueueEmbeddingBackfill() {}
 }
 
@@ -48,6 +50,23 @@ class WorkManagerScheduler(
 ) : WorkScheduler {
 
     override fun enqueueIntake(clipId: String, wifiOnly: Boolean) {
+        enqueueIntakeWithPolicy(clipId, wifiOnly, ExistingWorkPolicy.KEEP)
+    }
+
+    override fun replaceIntake(clipId: String, wifiOnly: Boolean) {
+        enqueueIntakeWithPolicy(clipId, wifiOnly, ExistingWorkPolicy.REPLACE)
+    }
+
+    override fun cancelIntake(clipId: String) {
+        WorkManager.getInstance(context.applicationContext)
+            .cancelUniqueWork(uniqueWorkName(clipId))
+    }
+
+    private fun enqueueIntakeWithPolicy(
+        clipId: String,
+        wifiOnly: Boolean,
+        policy: ExistingWorkPolicy,
+    ) {
         val batteryNotLow = preferences?.batterySaverAware?.value == true
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
@@ -56,14 +75,14 @@ class WorkManagerScheduler(
         val request = OneTimeWorkRequestBuilder<ClipIntakeWorker>()
             .setInputData(workDataOf(ClipIntakeWorker.KEY_CLIP_ID to clipId))
             .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.MINUTES)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .addTag(WORK_TAG)
             .build()
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(
                 uniqueWorkName(clipId),
-                ExistingWorkPolicy.KEEP,
+                policy,
                 request,
             )
     }

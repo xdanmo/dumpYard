@@ -7,8 +7,14 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.ListenableWorker
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import io.github.xdanmo.dumpyard.ai.EmbedBackfillResult
 import io.github.xdanmo.dumpyard.ai.GeminiVideoAnalysis
 import io.github.xdanmo.dumpyard.ai.TextEmbedder
@@ -37,6 +43,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -318,11 +325,98 @@ class QueueAndWorkerTest {
         val secondInfos = wm.getWorkInfosForUniqueWork(WorkManagerScheduler.uniqueWorkName("youtube:UniqueKeep1")).get()
         assertEquals(1, secondInfos.size)
         assertEquals(firstId, secondInfos.first().id)
-        wm.cancelUniqueWork(WorkManagerScheduler.uniqueWorkName("youtube:UniqueKeep1")).result.get()
+
+        scheduler.replaceIntake("youtube:UniqueKeep1", wifiOnly = false)
+        val replacedInfos = wm.getWorkInfosForUniqueWork(WorkManagerScheduler.uniqueWorkName("youtube:UniqueKeep1")).get()
+        assertEquals(1, replacedInfos.size)
+        assertNotEquals(firstId, replacedInfos.first().id)
+
+        scheduler.cancelIntake("youtube:UniqueKeep1")
+        val cancelledInfos = wm.getWorkInfosForUniqueWork(WorkManagerScheduler.uniqueWorkName("youtube:UniqueKeep1")).get()
+        assertEquals(WorkInfo.State.CANCELLED, cancelledInfos.first().state)
 
         // Ensure validated internet helper runs without crashing on Android framework network handles.
         val provider = AndroidNetworkStatusProvider(context)
         provider.isOnline()
         provider.isUnmetered()
+    }
+
+    @Test
+    fun immediateScopeProcessesIntakeKickAndQueuedRetryImmediately(): Unit = runBlocking {
+        val immediateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val replaced = mutableListOf<String>()
+        val cancelled = mutableListOf<String>()
+        val trackingScheduler = object : WorkScheduler {
+            override fun enqueueIntake(clipId: String, wifiOnly: Boolean) {}
+            override fun replaceIntake(clipId: String, wifiOnly: Boolean) {
+                replaced += clipId
+            }
+            override fun cancelIntake(clipId: String) {
+                cancelled += clipId
+            }
+        }
+        val analyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(
+                youtubeUrl: String,
+                apiKey: String,
+                model: String,
+                existingTags: List<String>,
+            ): VideoAnalysisResult = VideoAnalysisResult.Success(
+                GeminiVideoAnalysis("Immediate Clip", "Processed without waiting.", emptyList(), listOf("fast")),
+            )
+
+            override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>) =
+                error("Unused")
+        }
+        val manager = ClipIntakeManager(
+            repository = repository,
+            downloader = noopDownloader,
+            videoAnalyzer = analyzer,
+            preferences = preferences,
+            networkStatus = onlineNetwork,
+            workScheduler = trackingScheduler,
+            immediateScope = immediateScope,
+        )
+        suspend fun awaitReady(id: String) {
+            repeat(80) {
+                if (repository.findByCanonicalId(id)?.intakeStatus == ClipIntakeStatus.READY) return
+                delay(25)
+            }
+            assertEquals(ClipIntakeStatus.READY, repository.findByCanonicalId(id)?.intakeStatus)
+        }
+
+        try {
+            val queued = manager.intakeLink("https://youtu.be/ImmNow11111") as IntakeEnqueueResult.Queued
+            awaitReady(queued.clip.id)
+            assertTrue("youtube:ImmNow11111" in cancelled)
+
+            val stalled = ClipEntity(
+                id = "youtube:StalledQ111",
+                canonicalId = "youtube:StalledQ111",
+                platform = "YOUTUBE",
+                kind = "Short",
+                normalizedUrl = "https://www.youtube.com/shorts/StalledQ111",
+                intakeStatus = ClipIntakeStatus.QUEUED.name,
+                createdAtMs = 1L,
+                updatedAtMs = 1L,
+                title = "Saved Short",
+            )
+            assertTrue(repository.insertNewSave(stalled))
+            assertEquals(1, manager.kickQueuedJobs())
+            awaitReady("youtube:StalledQ111")
+            assertTrue("youtube:StalledQ111" in replaced)
+
+            val manualQueued = stalled.copy(
+                id = "youtube:ManualQ1111",
+                canonicalId = "youtube:ManualQ1111",
+                normalizedUrl = "https://www.youtube.com/shorts/ManualQ1111",
+            )
+            assertTrue(repository.insertNewSave(manualQueued))
+            assertTrue(manager.retryClip("youtube:ManualQ1111"))
+            awaitReady("youtube:ManualQ1111")
+            assertTrue("youtube:ManualQ1111" in replaced)
+        } finally {
+            immediateScope.cancel()
+        }
     }
 }

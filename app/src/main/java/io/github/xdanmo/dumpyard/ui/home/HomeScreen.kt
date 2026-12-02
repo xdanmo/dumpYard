@@ -661,7 +661,7 @@ fun HomeScreen(
                     inspectingClipId = null
                     onOpenAsk(prompt)
                 },
-                onRetry = if (clip.intakeStatus == ClipIntakeStatus.FAILED || clip.intakeStatus == ClipIntakeStatus.WAITING_QUOTA) {
+                onRetry = if (clip.canRetry) {
                     { onRetryClip(clip.id) }
                 } else {
                     null

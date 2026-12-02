@@ -176,12 +176,22 @@ internal fun ClipDetailModalSheet(
                     color = TextPrimary,
                 )
 
-                clip.errorMessage?.let { err ->
+                val statusMessage = clip.errorMessage
+                    ?: if (clip.intakeStatus == ClipIntakeStatus.QUEUED && onRetry != null) {
+                        "Waiting in queue — tap Retry now to start immediately."
+                    } else {
+                        null
+                    }
+                statusMessage?.let { err ->
+                    val isErrorState = clip.errorMessage != null
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                         color = BgRaised,
-                        border = BorderStroke(1.dp, Negative.copy(alpha = 0.55f)),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isErrorState) Negative.copy(alpha = 0.55f) else HairlineStrong,
+                        ),
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),

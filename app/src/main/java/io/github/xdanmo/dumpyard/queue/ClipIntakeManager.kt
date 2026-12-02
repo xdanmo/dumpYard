@@ -26,14 +26,18 @@ import io.github.xdanmo.dumpyard.settings.AppPreferences
 import io.github.xdanmo.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
 
 sealed interface IntakeEnqueueResult {
     data class Queued(val clip: SavedClip, val offlineSaved: Boolean, val waitingWifi: Boolean) : IntakeEnqueueResult
@@ -64,9 +68,11 @@ class ClipIntakeManager(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val shareRedirectResolver: suspend (String) -> String? = ::resolveInstagramShareRedirect,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val immediateScope: CoroutineScope? = null,
 ) {
     private val updateMutex = Mutex()
     private val processMutex = Mutex()
+    private val queuedImmediateIds = Collections.synchronizedSet(HashSet<String>())
     private val _similarClipEvents = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
     val similarClipEvents: SharedFlow<Pair<String, String>> = _similarClipEvents.asSharedFlow()
 
@@ -155,6 +161,9 @@ class ClipIntakeManager(
 
         AppDiagnostics.log("Intake", "Saved ${parsed.canonicalId} status=$initialStatus")
         workScheduler.enqueueIntake(entity.id, wifiOnly = requiresDownload && wifiOnly)
+        if (online && !waitingWifi) {
+            launchImmediate(entity.id)
+        }
         return IntakeEnqueueResult.Queued(
             clip = entity.toSavedClip(),
             offlineSaved = !online,
@@ -184,7 +193,8 @@ class ClipIntakeManager(
         }
 
         repository.markStatus(id = clipId, status = ClipIntakeStatus.QUEUED)
-        workScheduler.enqueueIntake(clipId, wifiOnly = false)
+        workScheduler.replaceIntake(clipId, wifiOnly = false)
+        launchImmediate(clipId)
         AppDiagnostics.log("Queue", "Enqueued $clipId")
         return true
     }
@@ -197,7 +207,8 @@ class ClipIntakeManager(
         var enqueued = 0
         failedIds.forEach { id ->
             repository.markStatus(id = id, status = ClipIntakeStatus.QUEUED)
-            workScheduler.enqueueIntake(id, wifiOnly = false)
+            workScheduler.replaceIntake(id, wifiOnly = false)
+            launchImmediate(id)
             enqueued += 1
         }
         AppDiagnostics.log("Queue", "Retry-all enqueued $enqueued items")
@@ -212,10 +223,60 @@ class ClipIntakeManager(
         pendingIds.forEach { id ->
             repository.markStatus(id = id, status = ClipIntakeStatus.QUEUED)
             val needsDownload = id.startsWith("instagram:")
-            workScheduler.enqueueIntake(id, wifiOnly = needsDownload && wifiOnly)
+            workScheduler.replaceIntake(id, wifiOnly = needsDownload && wifiOnly)
+            if (canRunImmediately(id, wifiOnly)) {
+                launchImmediate(id)
+            }
         }
         AppDiagnostics.log("Queue", "Recovered ${pendingIds.size} interrupted queue items")
         return pendingIds.size
+    }
+
+    /** Wakes QUEUED items that are idle after background scheduling or reconnect without disturbing active jobs. */
+    suspend fun kickQueuedJobs(): Int {
+        if (!networkStatus.isOnline()) return 0
+        val wifiOnly = preferences.wifiOnlyDownloads.value
+        val queuedIds = repository.findQueuedIds()
+        var kicked = 0
+        queuedIds.forEach { id ->
+            if (!queuedImmediateIds.contains(id) && canRunImmediately(id, wifiOnly)) {
+                val needsDownload = id.startsWith("instagram:")
+                workScheduler.replaceIntake(id, wifiOnly = needsDownload && wifiOnly)
+                launchImmediate(id)
+                kicked += 1
+            }
+        }
+        return kicked
+    }
+
+    private fun canRunImmediately(clipId: String, wifiOnly: Boolean): Boolean {
+        if (!networkStatus.isOnline()) return false
+        val needsDownload = clipId.startsWith("instagram:")
+        return !needsDownload || !wifiOnly || networkStatus.isUnmetered()
+    }
+
+    private fun launchImmediate(clipId: String) {
+        val scope = immediateScope ?: return
+        if (!queuedImmediateIds.add(clipId)) return
+        scope.launch {
+            try {
+                val current = repository.findEntityById(clipId) ?: return@launch
+                if (current.intakeStatus != ClipIntakeStatus.QUEUED.name) return@launch
+                val outcome = processClip(clipId)
+                if (outcome !is ProcessOutcome.RetryLater) {
+                    workScheduler.cancelIntake(clipId)
+                }
+            } catch (ce: CancellationException) {
+                withContext(NonCancellable) { markInterrupted(clipId) }
+                throw ce
+            } catch (t: Throwable) {
+                AppDiagnostics.logError("IntakeNow", t)
+                markFailed(clipId, t)
+                workScheduler.cancelIntake(clipId)
+            } finally {
+                queuedImmediateIds.remove(clipId)
+            }
+        }
     }
 
     suspend fun recoverStuckJobs(): Int = resumePendingJobs(onlyStale = true)
@@ -280,6 +341,7 @@ class ClipIntakeManager(
         onStage: suspend (String) -> Unit = {},
     ): ProcessOutcome = processMutex.withLock {
         val entity = repository.findEntityById(clipId) ?: return ProcessOutcome.Done
+        if (entity.intakeStatus == ClipIntakeStatus.READY.name) return ProcessOutcome.Done
         val apiKey = preferences.readKeyForRequest()
         if (apiKey.isNullOrBlank()) {
             repository.markStatus(

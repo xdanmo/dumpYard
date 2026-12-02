@@ -93,6 +93,9 @@ class ClipRepository(
         }
     }
 
+    suspend fun findQueuedIds(): List<String> =
+        dao.findIdsByStatuses(listOf(ClipIntakeStatus.QUEUED.name))
+
     suspend fun findRetryableFailedIds(): List<String> =
         dao.findIdsByStatuses(listOf(ClipIntakeStatus.FAILED.name, ClipIntakeStatus.WAITING_QUOTA.name))
 

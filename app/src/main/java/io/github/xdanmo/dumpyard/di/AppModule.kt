@@ -47,7 +47,18 @@ val appModule = module {
     single<MediaDownloader> { YtDlpDownloader(androidContext()) }
     single<NetworkStatusProvider> { AndroidNetworkStatusProvider(androidContext()) }
     single<WorkScheduler> { WorkManagerScheduler(androidContext(), get()) }
-    single { ClipIntakeManager(get(), get(), get(), get(), get(), get(), get()) }
+    single {
+        ClipIntakeManager(
+            get(),
+            get(),
+            get(),
+            get(),
+            get(),
+            get(),
+            get(),
+            immediateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+    }
     single { EmbeddingIndex(get(), CoroutineScope(SupervisorJob() + Dispatchers.Default)) }
     single { LibrarySearchEngine(get(), get(), get(), get(), get(), get()) }
     single {

@@ -26,10 +26,17 @@ import io.github.xdanmo.dumpyard.ai.GeminiVideoAnalysis
 import io.github.xdanmo.dumpyard.ai.HttpOutcome
 import io.github.xdanmo.dumpyard.ai.VideoAnalysisResult
 import io.github.xdanmo.dumpyard.ai.VideoAnalyzer
+import io.github.xdanmo.dumpyard.data.ClipEntity
+import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.data.DumpYardDatabase
 import io.github.xdanmo.dumpyard.data.TxRunner
 import io.github.xdanmo.dumpyard.data.toEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import io.github.xdanmo.dumpyard.ui.DEBUG_PREVIEW_CLIPS
 import io.github.xdanmo.dumpyard.downloader.DownloaderUpdateResult
 import io.github.xdanmo.dumpyard.downloader.MediaDownloader
@@ -304,6 +311,7 @@ class EndToEndFlowTest {
             rule.onAllNodesWithText("Already saved — opening existing item").fetchSemanticsNodes().isNotEmpty() &&
                 rule.onAllNodesWithText("Remove").fetchSemanticsNodes().isNotEmpty()
         }
+        rule.onNodeWithText("Retry now").assertIsDisplayed()
 
         // 4. Detail -> Remove -> Undo restores item
         rule.onNodeWithText("Remove").performClick()
@@ -445,5 +453,75 @@ class EndToEndFlowTest {
             rule.onAllNodesWithText("Settings").fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithText("Settings").assertIsDisplayed()
+    }
+
+    @Test
+    fun queuedDetailSheetRetryRunsClipImmediately() {
+        val sharedPrefs = AppPreferences(context, keyVault).apply {
+            saveApiKey("AIzaSyUiRetryQueuedKey99")
+            setWifiOnlyDownloads(false)
+        }
+        val repository = ClipRepository(db.clipDao(), TxRunner(db))
+        runBlocking {
+            repository.insertNewSave(
+                ClipEntity(
+                    id = "youtube:QueuedUi111",
+                    canonicalId = "youtube:QueuedUi111",
+                    platform = "YOUTUBE",
+                    kind = "Short",
+                    normalizedUrl = "https://www.youtube.com/shorts/QueuedUi111",
+                    intakeStatus = ClipIntakeStatus.QUEUED.name,
+                    createdAtMs = 1000L,
+                    updatedAtMs = 1000L,
+                    title = "Pending Queued Short",
+                ),
+            )
+        }
+        val immediateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val intakeManager = ClipIntakeManager(
+            repository = repository,
+            downloader = FakeDownloader(),
+            videoAnalyzer = FakeAnalyzer(
+                onYouTube = { _, _, _, _ ->
+                    VideoAnalysisResult.Success(
+                        GeminiVideoAnalysis(
+                            title = "Immediate Analyzed Short",
+                            summary = "Processed straight from detail sheet Retry now.",
+                            mentions = emptyList(),
+                            tags = listOf("quick"),
+                        ),
+                    )
+                },
+            ),
+            preferences = sharedPrefs,
+            networkStatus = FakeNetworkStatus(),
+            workScheduler = RecordingScheduler(),
+            immediateScope = immediateScope,
+        )
+        val libraryVm = LibraryViewModel(repository, intakeManager)
+
+        try {
+            rule.setContent {
+                DumpYardTheme {
+                    DumpYardNavHost(preferences = sharedPrefs, libraryViewModel = libraryVm)
+                }
+            }
+            rule.waitUntil(3000) {
+                rule.onAllNodesWithText("Pending Queued Short").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText("Pending Queued Short").performClick()
+            rule.onNodeWithText("Retry now").assertIsDisplayed()
+            rule.onNodeWithText("Retry now").performClick()
+            rule.waitUntil(5000) {
+                rule.onAllNodesWithText("Immediate Analyzed Short").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onAllNodesWithText("Immediate Analyzed Short").onFirst().assertIsDisplayed()
+            assertEquals(
+                ClipIntakeStatus.READY,
+                runBlocking { repository.findByCanonicalId("youtube:QueuedUi111")?.intakeStatus },
+            )
+        } finally {
+            immediateScope.cancel()
+        }
     }
 }

@@ -52,8 +52,11 @@ class DumpYardApp : Application() {
                 val preferences: AppPreferences = get()
                 val workScheduler: WorkScheduler = get()
                 networkStatus.onlineState.drop(1).collect { online ->
-                    if (online && preferences.hasKey.value) {
-                        workScheduler.enqueueEmbeddingBackfill()
+                    if (online) {
+                        get<ClipIntakeManager>().kickQueuedJobs()
+                        if (preferences.hasKey.value) {
+                            workScheduler.enqueueEmbeddingBackfill()
+                        }
                     }
                 }
             }.onFailure { AppDiagnostics.logError("NetObserver", it) }
