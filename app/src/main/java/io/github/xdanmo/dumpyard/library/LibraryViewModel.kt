@@ -3,6 +3,7 @@ package io.github.xdanmo.dumpyard.library
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.xdanmo.dumpyard.data.ClipEditDraft
+import io.github.xdanmo.dumpyard.data.ClipEntity
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
 import io.github.xdanmo.dumpyard.queue.IntakeEnqueueResult
@@ -89,11 +90,17 @@ class LibraryViewModel(
         }
     }
 
+    private var lastRemovedEntity: ClipEntity? = null
+
     fun removeClip(clip: SavedClip) {
-        viewModelScope.launch { repository.removeClip(clip) }
+        viewModelScope.launch {
+            lastRemovedEntity = repository.removeClip(clip)
+        }
     }
 
-    fun restoreClip(clip: SavedClip) {
-        viewModelScope.launch { repository.restoreClip(clip) }
+    fun restoreLastRemoved() {
+        val removed = lastRemovedEntity ?: return
+        lastRemovedEntity = null
+        viewModelScope.launch { repository.restoreEntity(removed) }
     }
 }

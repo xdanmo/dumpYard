@@ -13,21 +13,21 @@ enum class ClipKind(val label: String) {
 
 data class SavedClip(
     val id: String,
-    val canonicalId: String = "sample:$id",
+    val canonicalId: String = id,
     val title: String,
     val snippet: String?,
     val mentions: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
-    val intakeStatus: ClipIntakeStatus = ClipIntakeStatus.SAMPLE,
+    val intakeStatus: ClipIntakeStatus = ClipIntakeStatus.QUEUED,
     val errorKind: DownloadErrorKind? = null,
     val errorMessage: String? = null,
     val retryActionLabel: String? = null,
     val kind: ClipKind,
     val timeLabel: String,
     val isAnalyzing: Boolean = false,
-    val isSample: Boolean = true,
     val sourceUrl: String? = null,
     val createdAtMs: Long = 0L,
+    val hasEmbedding: Boolean = false,
 )
 
 sealed interface ClipLinkStatus {
@@ -177,81 +177,3 @@ private fun clipSearchText(clip: SavedClip): String = buildString {
     append(clip.mentions.joinToString(" ")).append(' ')
     append(clip.tags.joinToString(" "))
 }.lowercase()
-
-val PREVIEW_LIBRARY_CLIPS = listOf(
-    SavedClip(
-        id = "analyzing-demo",
-        title = "Queued sample analysis",
-        snippet = "Sample pending clip showing how live saves appear while Gemini analyzes the video.",
-        kind = ClipKind.Reel,
-        timeLabel = "Just now",
-        isAnalyzing = true,
-    ),
-    SavedClip(
-        id = "bg-remover",
-        title = "Free background remover for photos",
-        snippet = "Removes a photo background in one click, with web tools for batch product edits.",
-        mentions = listOf(
-            "remove.bg (website) — One-click background removal for single photos",
-            "PhotoRoom (app) — Batch background cutout for product images",
-        ),
-        tags = listOf("ai-tools", "photo", "cutout", "ecommerce"),
-        kind = ClipKind.Reel,
-        timeLabel = "today",
-        sourceUrl = "https://www.instagram.com/reel/SampleBgCut1/",
-    ),
-    SavedClip(
-        id = "morning-habits",
-        title = "Five habits for a focused morning",
-        snippet = "Delay caffeine 60 minutes and finish the hardest 25-minute block before messaging.",
-        mentions = listOf("Timeboxing (technique) — Dedicated 25-minute morning focus block"),
-        tags = listOf("productivity", "habits", "focus", "morning"),
-        kind = ClipKind.Short,
-        timeLabel = "yesterday",
-        sourceUrl = "https://www.youtube.com/shorts/SampleMorning1",
-    ),
-    SavedClip(
-        id = "meal-plan",
-        title = "Plan a week of meals in ten minutes",
-        snippet = "Two modular grain bases paired with three roasted proteins to mix weekday dinners.",
-        mentions = listOf("Sheet-pan batch roasting (technique) — Sunday prep for modular meals"),
-        tags = listOf("recipes", "meal-prep", "cooking", "dinners"),
-        kind = ClipKind.Reel,
-        timeLabel = "Nov 29",
-        sourceUrl = "https://www.instagram.com/reel/SampleMealPrep1/",
-    ),
-    SavedClip(
-        id = "cold-email",
-        title = "Three cold email tools worth trying",
-        snippet = "Compares seat pricing, domain warm-up limits, and CSV bounce checks.",
-        mentions = listOf(
-            "Instantly (app) — Unlimited inbox warm-up tool",
-            "Smartlead (app) — Cold email sequencer and deliverability rotation",
-            "Apollo (website) — Lead database and verified contact lookups",
-        ),
-        tags = listOf("ai-tools", "outreach", "email", "saas"),
-        kind = ClipKind.Reel,
-        timeLabel = "Nov 29",
-        sourceUrl = "https://www.instagram.com/reel/SampleEmail1/",
-    ),
-    SavedClip(
-        id = "cafes-hyd",
-        title = "Quiet cafes with good wifi in Hyderabad",
-        snippet = "Power outlets along the back wall, low music before 5 PM, reliable fiber backup.",
-        mentions = listOf("Roastery Coffee House (place) — Calm outdoor/indoor work tables with outlets"),
-        tags = listOf("places", "cafes", "remote-work", "hyderabad"),
-        kind = ClipKind.Reel,
-        timeLabel = "Nov 28",
-        sourceUrl = "https://www.instagram.com/reel/SampleCafe1/",
-    ),
-    SavedClip(
-        id = "product-photo",
-        title = "Product photo tips for small shops",
-        snippet = "Window side lighting setup plus clean background removal for shop catalogs.",
-        mentions = listOf("Side-light bounce card (technique) — Soft shadows with natural window light"),
-        tags = listOf("photography", "ecommerce", "lighting", "tips"),
-        kind = ClipKind.Reel,
-        timeLabel = "Nov 27",
-        sourceUrl = "https://www.instagram.com/reel/SamplePhoto1/",
-    ),
-)

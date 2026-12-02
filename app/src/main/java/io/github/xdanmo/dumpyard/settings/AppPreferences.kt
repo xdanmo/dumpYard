@@ -38,18 +38,11 @@ class AppPreferences(
     private val _lastYtdlpUpdateCheckMs = MutableStateFlow(prefs.getLong(KEY_YTDLP_LAST_CHECK_MS, 0L))
     val lastYtdlpUpdateCheckMs: StateFlow<Long> = _lastYtdlpUpdateCheckMs.asStateFlow()
 
-    val samplesSeeded: Boolean
-        get() = prefs.getBoolean(KEY_SAMPLES_SEEDED, false)
-
     var consecutiveDownloadFailures: Int
         get() = prefs.getInt(KEY_CONSECUTIVE_FAILURES, 0)
         set(value) {
             prefs.edit().putInt(KEY_CONSECUTIVE_FAILURES, value.coerceAtLeast(0)).apply()
         }
-
-    fun markSamplesSeeded() {
-        prefs.edit().putBoolean(KEY_SAMPLES_SEEDED, true).apply()
-    }
 
     fun recordDownloaderStatus(version: String?, checkedAtMs: Long) {
         prefs.edit().apply {
@@ -124,7 +117,6 @@ class AppPreferences(
         private const val KEY_YTDLP_VERSION = "ytdlp_version"
         private const val KEY_YTDLP_LAST_CHECK_MS = "ytdlp_last_check_ms"
         private const val KEY_CONSECUTIVE_FAILURES = "consecutive_dl_failures"
-        private const val KEY_SAMPLES_SEEDED = "samples_seeded_v1"
         const val WEEKLY_UPDATE_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L
         const val AUTO_UPDATE_FAILURE_THRESHOLD = 3
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"

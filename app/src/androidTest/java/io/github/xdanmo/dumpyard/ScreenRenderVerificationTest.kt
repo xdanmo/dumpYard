@@ -15,8 +15,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.xdanmo.dumpyard.library.PREVIEW_LIBRARY_CLIPS
 import io.github.xdanmo.dumpyard.library.SavedClip
+import io.github.xdanmo.dumpyard.ui.DEBUG_PREVIEW_CLIPS
 import io.github.xdanmo.dumpyard.ui.ask.AskScreen
 import io.github.xdanmo.dumpyard.ui.home.HomeScreen
 import io.github.xdanmo.dumpyard.ui.settings.SettingsScreen
@@ -67,7 +67,7 @@ class ScreenRenderVerificationTest {
 
     @Test
     fun renderHomeDetailAndAddSheet() {
-        val clips = mutableStateListOf<SavedClip>().apply { addAll(PREVIEW_LIBRARY_CLIPS) }
+        val clips = mutableStateListOf<SavedClip>().apply { addAll(DEBUG_PREVIEW_CLIPS) }
         rule.setContent {
             DumpYardTheme {
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -99,7 +99,7 @@ class ScreenRenderVerificationTest {
 
     @Test
     fun renderAddReelModalSheet() {
-        val clips = mutableStateListOf<SavedClip>().apply { addAll(PREVIEW_LIBRARY_CLIPS) }
+        val clips = mutableStateListOf<SavedClip>().apply { addAll(DEBUG_PREVIEW_CLIPS) }
         rule.setContent {
             DumpYardTheme {
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -122,7 +122,7 @@ class ScreenRenderVerificationTest {
 
     @Test
     fun renderSearchActive() {
-        val clips = mutableStateListOf<SavedClip>().apply { addAll(PREVIEW_LIBRARY_CLIPS) }
+        val clips = mutableStateListOf<SavedClip>().apply { addAll(DEBUG_PREVIEW_CLIPS) }
         rule.setContent {
             DumpYardTheme {
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -153,7 +153,7 @@ class ScreenRenderVerificationTest {
         rule.setContent {
             DumpYardTheme {
                 AskScreen(
-                    clips = PREVIEW_LIBRARY_CLIPS,
+                    clips = DEBUG_PREVIEW_CLIPS,
                     initialPrompt = null,
                     onBack = {},
                 )

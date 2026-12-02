@@ -8,6 +8,7 @@ import io.github.xdanmo.dumpyard.data.ClipEntity
 import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.data.DownloadErrorKind
+import io.github.xdanmo.dumpyard.data.buildIndexText
 import io.github.xdanmo.dumpyard.data.toSavedClip
 import io.github.xdanmo.dumpyard.downloader.DownloaderUpdateResult
 import io.github.xdanmo.dumpyard.downloader.MediaDownloader
@@ -113,7 +114,6 @@ class ClipIntakeManager(
             errorKind = initialErrorKind?.name,
             errorMessage = initialErrorMessage,
             retryActionLabel = initialRetryLabel,
-            isSample = false,
         )
 
         val inserted = repository.insertNewSave(entity)
@@ -193,16 +193,13 @@ class ClipIntakeManager(
         val key = preferences.readKeyForRequest() ?: return 0
         if (!networkStatus.isOnline()) return 0
         var updated = 0
-        repository.listExportableEntities()
-            .filter { it.intakeStatus == ClipIntakeStatus.READY.name && it.embeddingText.isNullOrBlank() }
-            .take(limit)
-            .forEach { row ->
-                val vec = embedder.embed(row.searchDocument, key, isQuery = false)
-                if (vec != null) {
-                    repository.updateEmbedding(row.id, vec)
-                    updated += 1
-                }
+        repository.findMissingEmbeddingWork(limit = limit).forEach { row ->
+            val vec = embedder.embed(row.searchDocument, key, isQuery = false)
+            if (vec != null) {
+                repository.updateEmbedding(row.id, vec)
+                updated += 1
             }
+        }
         return updated
     }
 
@@ -244,7 +241,12 @@ class ClipIntakeManager(
             is VideoAnalysisResult.Success -> {
                 preferences.consecutiveDownloadFailures = 0
                 repository.markStatus(clipId, ClipIntakeStatus.INDEXING)
-                val doc = buildEmbeddingSourceText(result.analysis)
+                val doc = buildIndexText(
+                    result.analysis.title,
+                    result.analysis.summary,
+                    result.analysis.mentions,
+                    result.analysis.tags,
+                )
                 val vector = embedder.embed(doc, apiKey, isQuery = false)
                 repository.saveAnalysisResult(clipId, result.analysis, vector)
                 AppDiagnostics.log("Analyze", "Completed $clipId (embedded=${vector != null})")
@@ -404,11 +406,6 @@ class ClipIntakeManager(
         val last = preferences.lastYtdlpUpdateCheckMs.value
         return last <= 0L || (clockMs() - last) >= AppPreferences.WEEKLY_UPDATE_INTERVAL_MS
     }
-
-    private fun buildEmbeddingSourceText(analysis: GeminiVideoAnalysis): String =
-        (listOf(analysis.title, analysis.summary) + analysis.mentions + analysis.tags)
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
 
     companion object {
         private const val QUOTA_RETRY_DELAY_MINUTES = 10L

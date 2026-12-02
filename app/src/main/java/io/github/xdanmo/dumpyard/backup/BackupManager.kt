@@ -121,7 +121,6 @@ class BackupManager(
                 summary = obj.optString("summary").takeIf { it.isNotBlank() },
                 tagsJson = obj.optString("tags_json", "[]"),
                 mentionsJson = obj.optString("mentions_json", "[]"),
-                isSample = false,
             )
         }
 

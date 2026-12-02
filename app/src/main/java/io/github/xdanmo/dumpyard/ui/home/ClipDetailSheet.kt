@@ -120,7 +120,7 @@ internal fun ClipDetailModalSheet(
                         ClipIntakeStatus.INDEXING -> "Indexing search…"
                         ClipIntakeStatus.WAITING_QUOTA -> "Waiting for quota"
                         ClipIntakeStatus.FAILED -> "Retry needed"
-                        ClipIntakeStatus.READY, ClipIntakeStatus.SAMPLE -> null
+                        ClipIntakeStatus.READY -> null
                     }
                     Text(
                         text = if (activeStatus != null) "$activeStatus · ${clip.timeLabel}" else clip.timeLabel,
@@ -129,7 +129,7 @@ internal fun ClipDetailModalSheet(
                         modifier = Modifier.weight(1f),
                     )
 
-                    if (!clip.isSample && onSaveEdits != null) {
+                    if (onSaveEdits != null) {
                         Surface(
                             onClick = { isEditing = true },
                             modifier = Modifier
@@ -148,7 +148,7 @@ internal fun ClipDetailModalSheet(
                         }
                     }
 
-                    if (!clip.isSample && !clip.sourceUrl.isNullOrBlank() && !clip.isAnalyzing && onReanalyze != null) {
+                    if (!clip.sourceUrl.isNullOrBlank() && !clip.isAnalyzing && onReanalyze != null) {
                         Surface(
                             onClick = onReanalyze,
                             modifier = Modifier

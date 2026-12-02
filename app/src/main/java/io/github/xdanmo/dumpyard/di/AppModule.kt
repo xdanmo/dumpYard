@@ -10,6 +10,7 @@ import io.github.xdanmo.dumpyard.ai.VideoAnalyzer
 import io.github.xdanmo.dumpyard.backup.BackupManager
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.data.DumpYardDatabase
+import io.github.xdanmo.dumpyard.data.TxRunner
 import io.github.xdanmo.dumpyard.downloader.MediaDownloader
 import io.github.xdanmo.dumpyard.downloader.YtDlpDownloader
 import io.github.xdanmo.dumpyard.library.LibraryViewModel
@@ -36,6 +37,7 @@ val appModule = module {
     single<LibraryChatClient> { GeminiChatClient() }
     single { DumpYardDatabase.create(androidContext()) }
     single { get<DumpYardDatabase>().clipDao() }
+    single { TxRunner(get<DumpYardDatabase>()) }
     single { ClipRepository(get(), get()) }
     single<MediaDownloader> { YtDlpDownloader(androidContext()) }
     single<NetworkStatusProvider> { AndroidNetworkStatusProvider(androidContext()) }

@@ -28,6 +28,9 @@ import io.github.xdanmo.dumpyard.ai.VideoAnalysisResult
 import io.github.xdanmo.dumpyard.ai.VideoAnalyzer
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.data.DumpYardDatabase
+import io.github.xdanmo.dumpyard.data.TxRunner
+import io.github.xdanmo.dumpyard.data.toEntity
+import io.github.xdanmo.dumpyard.ui.DEBUG_PREVIEW_CLIPS
 import io.github.xdanmo.dumpyard.downloader.DownloaderUpdateResult
 import io.github.xdanmo.dumpyard.downloader.MediaDownloader
 import io.github.xdanmo.dumpyard.downloader.TempVideoDownload
@@ -210,7 +213,18 @@ class EndToEndFlowTest {
         sharedPrefs.setWifiOnlyDownloads(true)
         sharedPrefs.setModelName(AppPreferences.DEFAULT_MODEL)
         sharedPrefs.saveApiKey("AIzaSyEndToEndKey9fK2")
-        val repository = ClipRepository(db.clipDao(), preferences)
+        val repository = ClipRepository(db.clipDao(), TxRunner(db))
+        kotlinx.coroutines.runBlocking {
+            val base = System.currentTimeMillis() - 10_000_000L
+            DEBUG_PREVIEW_CLIPS.forEachIndexed { idx, clip ->
+                repository.insertNewSave(
+                    clip.toEntity().copy(
+                        createdAtMs = base - idx * 60_000L,
+                        updatedAtMs = base,
+                    ),
+                )
+            }
+        }
         val onlineNet = object : NetworkStatusProvider {
             override fun isOnline(): Boolean = true
             override fun isUnmetered(): Boolean = true

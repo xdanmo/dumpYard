@@ -1,14 +1,12 @@
 package io.github.xdanmo.dumpyard.data
 
+import io.github.xdanmo.dumpyard.ai.GeminiEmbedder
 import io.github.xdanmo.dumpyard.ai.GeminiVideoAnalysis
-import io.github.xdanmo.dumpyard.library.PREVIEW_LIBRARY_CLIPS
 import io.github.xdanmo.dumpyard.library.SavedClip
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
-import io.github.xdanmo.dumpyard.settings.AppPreferences
 import io.github.xdanmo.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
 
 data class ClipEditDraft(
     val title: String,
@@ -17,42 +15,20 @@ data class ClipEditDraft(
     val tags: List<String>,
 )
 
-/** Room-backed store persisting strictly canonical source URL, title, description, mentioned items, tags, and search vectors. */
+/** Room-backed store persisting canonical source URL, title, description, mentioned items, tags, and search vectors. */
 class ClipRepository(
     private val dao: ClipDao,
-    private val preferences: AppPreferences,
+    private val txRunner: TxRunner? = null,
 ) {
-    val clipsFlow: Flow<List<SavedClip>> = dao.observeListRows()
-        .onStart { ensurePreviewSamplesSeeded() }
+    val clipsFlow: Flow<List<SavedClip>> = dao.observeList()
         .map { rows -> rows.map(ClipListRow::toSavedClip) }
-
-    suspend fun ensurePreviewSamplesSeeded() {
-        if (preferences.samplesSeeded) return
-        if (dao.countAll() == 0) {
-            val baseTime = System.currentTimeMillis() - 10_000_000L
-            dao.insertAllIgnore(
-                PREVIEW_LIBRARY_CLIPS.mapIndexed { idx, clip ->
-                    val base = clip.toEntity().copy(
-                        canonicalId = "sample:${clip.id}",
-                        intakeStatus = if (clip.isAnalyzing) ClipIntakeStatus.QUEUED.name else ClipIntakeStatus.SAMPLE.name,
-                        createdAtMs = baseTime - idx * 60_000L,
-                        updatedAtMs = baseTime,
-                        sampleDateLabel = clip.timeLabel,
-                        isSample = true,
-                    )
-                    base.copy(searchDocument = base.buildSearchDocument())
-                },
-            )
-        }
-        preferences.markSamplesSeeded()
-    }
 
     suspend fun listAllClips(): List<SavedClip> = dao.listListRows().map(ClipListRow::toSavedClip)
 
     suspend fun listAllTagCounts(): List<Pair<String, Int>> =
-        dao.listAllTagsJson()
+        dao.listTagRows()
             .asSequence()
-            .flatMap { decodeStringList(it).asSequence() }
+            .flatMap { decodeStringList(it.tagsJson).asSequence() }
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
             .groupingBy { it }
@@ -69,33 +45,26 @@ class ClipRepository(
     suspend fun insertNewSave(entity: ClipEntity): Boolean =
         dao.insert(entity.copy(searchDocument = entity.buildSearchDocument())) != -1L
 
-    suspend fun restoreClip(clip: SavedClip) {
-        val base = clip.toEntity().copy(
-            createdAtMs = if (clip.createdAtMs > 0L) clip.createdAtMs else System.currentTimeMillis(),
-            updatedAtMs = System.currentTimeMillis(),
-        )
-        dao.restoreIfAbsent(base.copy(searchDocument = base.buildSearchDocument()))
-    }
+    /** Restores a full previously removed [ClipEntity] unchanged if its canonical ID is absent. */
+    suspend fun restoreEntity(entity: ClipEntity): Boolean =
+        dao.restoreIfAbsent(entity.copy(searchDocument = entity.buildSearchDocument()))
 
-    suspend fun removeClip(clip: SavedClip): Boolean = dao.deleteById(clip.id) > 0
+    /** Deletes a clip and returns the full deleted [ClipEntity] so Undo can restore every column. */
+    suspend fun removeClip(clip: SavedClip): ClipEntity? = dao.deleteAndReturn(clip.id)
 
     suspend fun topExistingTags(limit: Int = 50): List<String> =
-        dao.listNonSampleTagsJson()
-            .asSequence()
-            .flatMap { decodeStringList(it).asSequence() }
-            .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .take(limit)
-            .map { it.key }
+        listAllTagCounts().take(limit).map { it.first }
 
     suspend fun listAllEmbeddings(): Map<String, FloatArray> =
         dao.listEmbeddingRows().mapNotNull { row ->
-            decodeEmbedding(row.embeddingText)?.let { row.id to it }
+            row.embedding.toFloatArray()?.let { row.id to it }
         }.toMap()
+
+    suspend fun findMissingEmbeddingWork(
+        model: String = GeminiEmbedder.EMBEDDING_MODEL,
+        dim: Int = GeminiEmbedder.EMBEDDING_DIM,
+        limit: Int = 20,
+    ): List<EmbedWorkRow> = dao.findMissingEmbeddings(model, dim, limit)
 
     suspend fun searchFtsIds(rawQuery: String): List<String> {
         val tokens = rawQuery.trim()
@@ -109,7 +78,7 @@ class ClipRepository(
             .getOrDefault(emptyList())
     }
 
-    suspend fun findPendingRecoveryIds(includeQuota: Boolean = false): List<String> {
+    suspend fun findPendingRecoveryIds(includeQuota: Boolean = false, staleBeforeMs: Long? = null): List<String> {
         val active = buildList {
             add(ClipIntakeStatus.QUEUED.name)
             add(ClipIntakeStatus.DOWNLOADING.name)
@@ -117,7 +86,11 @@ class ClipRepository(
             add(ClipIntakeStatus.INDEXING.name)
             if (includeQuota) add(ClipIntakeStatus.WAITING_QUOTA.name)
         }
-        return dao.findNonSampleIdsByStatuses(active)
+        return if (staleBeforeMs != null) {
+            dao.findStaleIdsByStatuses(active, staleBeforeMs)
+        } else {
+            dao.findIdsByStatuses(active)
+        }
     }
 
     suspend fun findRetryableFailedIds(): List<String> =
@@ -146,6 +119,7 @@ class ClipRepository(
         id: String,
         analysis: GeminiVideoAnalysis,
         embedding: FloatArray? = null,
+        embeddingModel: String = GeminiEmbedder.EMBEDDING_MODEL,
     ) {
         dao.updateById(id) { existing ->
             val updated = existing.copy(
@@ -158,16 +132,24 @@ class ClipRepository(
                 errorKind = null,
                 errorMessage = null,
                 retryActionLabel = null,
-                embeddingText = embedding?.let(::encodeEmbedding) ?: existing.embeddingText,
+                embedding = embedding?.toBlob() ?: existing.embedding,
+                embeddingDim = embedding?.size ?: existing.embeddingDim,
+                embeddingModel = if (embedding != null) embeddingModel else existing.embeddingModel,
             )
             updated.copy(searchDocument = updated.buildSearchDocument())
         }
     }
 
-    suspend fun updateEmbedding(id: String, embedding: FloatArray) {
+    suspend fun updateEmbedding(
+        id: String,
+        embedding: FloatArray,
+        embeddingModel: String = GeminiEmbedder.EMBEDDING_MODEL,
+    ) {
         dao.updateById(id) { existing ->
             existing.copy(
-                embeddingText = encodeEmbedding(embedding),
+                embedding = embedding.toBlob(),
+                embeddingDim = embedding.size,
+                embeddingModel = embeddingModel,
                 updatedAtMs = System.currentTimeMillis(),
             )
         }
@@ -183,7 +165,9 @@ class ClipRepository(
                 mentionsJson = encodeStringList(cleanMentions),
                 tagsJson = encodeStringList(cleanTags),
                 updatedAtMs = System.currentTimeMillis(),
-                embeddingText = null,
+                embedding = null,
+                embeddingDim = null,
+                embeddingModel = null,
             )
             updated.copy(searchDocument = updated.buildSearchDocument())
         }
@@ -195,42 +179,61 @@ class ClipRepository(
     suspend fun deleteTagAcrossClips(tag: String): Int =
         transformTagAcrossClips(tag, replacement = null)
 
-    suspend fun listExportableEntities(): List<ClipEntity> =
-        dao.listAll().filterNot { it.isSample }
+    suspend fun listExportableEntities(): List<ClipEntity> = dao.listAll()
 
     suspend fun importEntities(entities: List<ClipEntity>): Pair<Int, Int> {
-        var imported = 0
-        var skipped = 0
-        entities.forEach { raw ->
-            if (raw.canonicalId.isBlank() || raw.normalizedUrl.isBlank()) {
-                skipped += 1
-                return@forEach
+        val block: suspend () -> Pair<Int, Int> = {
+            var imported = 0
+            var skipped = 0
+            entities.forEach { raw ->
+                if (raw.canonicalId.isBlank() || raw.normalizedUrl.isBlank()) {
+                    skipped += 1
+                } else {
+                    val clean = raw.copy(
+                        id = raw.canonicalId,
+                        searchDocument = raw.buildSearchDocument(),
+                    )
+                    if (dao.insert(clean) != -1L) imported += 1 else skipped += 1
+                }
             }
-            val clean = raw.copy(
-                id = raw.canonicalId,
-                isSample = false,
-                searchDocument = raw.buildSearchDocument(),
-            )
-            if (dao.insert(clean) != -1L) imported += 1 else skipped += 1
+            imported to skipped
         }
-        return imported to skipped
+        return txRunner?.run(block) ?: block()
     }
 
-    private suspend fun transformTagAcrossClips(targetTag: String, replacement: String?): Int {
+    internal suspend fun transformTagAcrossClips(
+        targetTag: String,
+        replacement: String?,
+        afterEachBatchHook: (() -> Unit)? = null,
+    ): Int {
         val cleanTarget = targetTag.trim().lowercase().trimStart('#')
         if (cleanTarget.isEmpty()) return 0
-        val now = System.currentTimeMillis()
-        return dao.updateMatching { row ->
-            val tags = decodeStringList(row.tagsJson)
-            if (tags.none { it.equals(cleanTarget, ignoreCase = true) }) {
-                null
-            } else {
-                val updatedTags = tags.flatMap { tag ->
-                    if (tag.equals(cleanTarget, ignoreCase = true)) listOfNotNull(replacement) else listOf(tag)
-                }.map { it.lowercase() }.distinct()
-                val next = row.copy(tagsJson = encodeStringList(updatedTags), updatedAtMs = now, embeddingText = null)
-                next.copy(searchDocument = next.buildSearchDocument())
+        val block: suspend () -> Int = {
+            val now = System.currentTimeMillis()
+            val modified = dao.findTagCandidates(cleanTarget).mapNotNull { row ->
+                val tags = decodeStringList(row.tagsJson)
+                if (tags.none { it.equals(cleanTarget, ignoreCase = true) }) {
+                    null
+                } else {
+                    val updatedTags = tags.flatMap { tag ->
+                        if (tag.equals(cleanTarget, ignoreCase = true)) listOfNotNull(replacement) else listOf(tag)
+                    }.map { it.lowercase() }.distinct()
+                    val next = row.copy(
+                        tagsJson = encodeStringList(updatedTags),
+                        updatedAtMs = now,
+                        embedding = null,
+                        embeddingDim = null,
+                        embeddingModel = null,
+                    )
+                    next.copy(searchDocument = next.buildSearchDocument())
+                }
             }
+            if (modified.isNotEmpty()) {
+                dao.updateAll(modified)
+                afterEachBatchHook?.invoke()
+            }
+            modified.size
         }
+        return txRunner?.run(block) ?: block()
     }
 }

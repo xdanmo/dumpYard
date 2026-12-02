@@ -5,36 +5,59 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
-data class ClipEmbeddingRow(
+data class TagRow(
     val id: String,
-    val embeddingText: String,
+    val tagsJson: String,
+)
+
+data class EmbeddingRow(
+    val id: String,
+    val embedding: ByteArray,
+    val embeddingDim: Int,
+) {
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is EmbeddingRow && id == other.id && embeddingDim == other.embeddingDim && embedding.contentEquals(other.embedding))
+
+    override fun hashCode(): Int = 31 * (31 * id.hashCode() + embedding.contentHashCode()) + embeddingDim
+}
+
+data class EmbedWorkRow(
+    val id: String,
+    val searchDocument: String,
 )
 
 @Dao
 interface ClipDao {
     @Query(
-        "SELECT id, canonicalId, platform, kind, normalizedUrl, intakeStatus, createdAtMs, updatedAtMs, title, summary, tagsJson, mentionsJson, errorKind, errorMessage, retryActionLabel, sampleDateLabel, isSample FROM clips ORDER BY isSample ASC, createdAtMs DESC",
+        "SELECT id, canonicalId, platform, kind, normalizedUrl, intakeStatus, createdAtMs, updatedAtMs, title, summary, tagsJson, mentionsJson, errorKind, errorMessage, retryActionLabel, (embedding IS NOT NULL) AS hasEmbedding FROM clips ORDER BY createdAtMs DESC",
     )
-    fun observeListRows(): Flow<List<ClipListRow>>
+    fun observeList(): Flow<List<ClipListRow>>
 
     @Query(
-        "SELECT id, canonicalId, platform, kind, normalizedUrl, intakeStatus, createdAtMs, updatedAtMs, title, summary, tagsJson, mentionsJson, errorKind, errorMessage, retryActionLabel, sampleDateLabel, isSample FROM clips ORDER BY isSample ASC, createdAtMs DESC",
+        "SELECT id, canonicalId, platform, kind, normalizedUrl, intakeStatus, createdAtMs, updatedAtMs, title, summary, tagsJson, mentionsJson, errorKind, errorMessage, retryActionLabel, (embedding IS NOT NULL) AS hasEmbedding FROM clips ORDER BY createdAtMs DESC",
     )
     suspend fun listListRows(): List<ClipListRow>
 
-    @Query("SELECT * FROM clips ORDER BY isSample ASC, createdAtMs DESC")
+    @Query("SELECT * FROM clips ORDER BY createdAtMs DESC")
     suspend fun listAll(): List<ClipEntity>
 
-    @Query("SELECT tagsJson FROM clips WHERE isSample = 0")
-    suspend fun listNonSampleTagsJson(): List<String>
+    @Query("SELECT id, tagsJson FROM clips")
+    suspend fun listTagRows(): List<TagRow>
 
-    @Query("SELECT tagsJson FROM clips")
-    suspend fun listAllTagsJson(): List<String>
+    @Query("SELECT * FROM clips WHERE tagsJson LIKE '%' || :tag || '%' COLLATE NOCASE")
+    suspend fun findTagCandidates(tag: String): List<ClipEntity>
 
-    @Query("SELECT id, embeddingText FROM clips WHERE embeddingText IS NOT NULL AND embeddingText != ''")
-    suspend fun listEmbeddingRows(): List<ClipEmbeddingRow>
+    @Query("SELECT id, embedding, embeddingDim FROM clips WHERE embedding IS NOT NULL AND embeddingDim IS NOT NULL")
+    fun observeEmbeddingRows(): Flow<List<EmbeddingRow>>
+
+    @Query("SELECT id, embedding, embeddingDim FROM clips WHERE embedding IS NOT NULL AND embeddingDim IS NOT NULL")
+    suspend fun listEmbeddingRows(): List<EmbeddingRow>
+
+    @Query("SELECT id, searchDocument FROM clips WHERE intakeStatus = 'READY' AND (embedding IS NULL OR embeddingDim != :dim OR embeddingModel IS NULL OR embeddingModel != :model) LIMIT :limit")
+    suspend fun findMissingEmbeddings(model: String, dim: Int, limit: Int): List<EmbedWorkRow>
 
     @Query("SELECT * FROM clips WHERE canonicalId = :canonicalId LIMIT 1")
     suspend fun findByCanonicalId(canonicalId: String): ClipEntity?
@@ -42,14 +65,14 @@ interface ClipDao {
     @Query("SELECT * FROM clips WHERE id = :id LIMIT 1")
     suspend fun findById(id: String): ClipEntity?
 
-    @Query("SELECT id FROM clips WHERE intakeStatus IN (:statuses) AND isSample = 0")
-    suspend fun findNonSampleIdsByStatuses(statuses: List<String>): List<String>
-
     @Query("SELECT id FROM clips WHERE intakeStatus IN (:statuses)")
     suspend fun findIdsByStatuses(statuses: List<String>): List<String>
 
+    @Query("SELECT id FROM clips WHERE intakeStatus IN (:statuses) AND updatedAtMs < :staleBeforeMs")
+    suspend fun findStaleIdsByStatuses(statuses: List<String>, staleBeforeMs: Long): List<String>
+
     @Query(
-        "SELECT clips.id FROM clips JOIN clips_fts ON clips.rowid = clips_fts.docid WHERE clips_fts MATCH :ftsQuery",
+        "SELECT clips.id FROM clips JOIN clips_fts ON clips.rowid = clips_fts.docid WHERE clips_fts MATCH :ftsQuery LIMIT 200",
     )
     suspend fun searchFtsIds(ftsQuery: String): List<String>
 
@@ -59,8 +82,8 @@ interface ClipDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ClipEntity)
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertAllIgnore(entities: List<ClipEntity>)
+    @Update
+    suspend fun updateAll(entities: List<ClipEntity>)
 
     @Transaction
     suspend fun updateById(id: String, transform: (ClipEntity) -> ClipEntity): ClipEntity? {
@@ -71,21 +94,16 @@ interface ClipDao {
     }
 
     @Transaction
-    suspend fun updateMatching(transform: (ClipEntity) -> ClipEntity?): Int {
-        var changed = 0
-        listAll().forEach { row ->
-            val next = transform(row) ?: return@forEach
-            upsert(next)
-            changed += 1
-        }
-        return changed
+    suspend fun restoreIfAbsent(entity: ClipEntity): Boolean {
+        if (findByCanonicalId(entity.canonicalId) != null) return false
+        return insert(entity) != -1L
     }
 
     @Transaction
-    suspend fun restoreIfAbsent(entity: ClipEntity) {
-        if (findByCanonicalId(entity.canonicalId) == null) {
-            insert(entity)
-        }
+    suspend fun deleteAndReturn(id: String): ClipEntity? {
+        val existing = findById(id) ?: return null
+        deleteById(id)
+        return existing
     }
 
     @Query("DELETE FROM clips WHERE id = :id")

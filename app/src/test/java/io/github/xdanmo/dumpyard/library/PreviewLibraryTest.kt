@@ -69,33 +69,33 @@ class PreviewLibraryTest {
 
     @Test
     fun `searchClips matches title, summary without mid-word slice, mentioned items, and tags`() {
-        val all = searchClips(PREVIEW_LIBRARY_CLIPS, "")
-        assertEquals(PREVIEW_LIBRARY_CLIPS.count { !it.isAnalyzing }, all.size)
+        val all = searchClips(TEST_PREVIEW_CLIPS, "")
+        assertEquals(TEST_PREVIEW_CLIPS.count { !it.isAnalyzing }, all.size)
 
-        val matches = searchClips(PREVIEW_LIBRARY_CLIPS, "background remo")
+        val matches = searchClips(TEST_PREVIEW_CLIPS, "background remo")
         assertEquals(2, matches.size)
         assertTrue(matches[0].matchedInTitle)
         assertEquals("Title match", matches[0].subline)
         assertFalse(matches[1].matchedInTitle)
         assertTrue(matches[1].subline.startsWith("Summary:"))
 
-        val mentionMatches = searchClips(PREVIEW_LIBRARY_CLIPS, "Smartlead")
+        val mentionMatches = searchClips(TEST_PREVIEW_CLIPS, "Smartlead")
         assertEquals(1, mentionMatches.size)
         assertTrue(mentionMatches[0].subline.startsWith("Mentioned: Smartlead"))
     }
 
     @Test
     fun `answerFromLibrary resolves initial matches and video link follow-up`() {
-        val (reply, source) = answerFromLibrary(PREVIEW_LIBRARY_CLIPS, "photo backgrounds")
+        val (reply, source) = answerFromLibrary(TEST_PREVIEW_CLIPS, "photo backgrounds")
         assertEquals("bg-remover", source?.id)
         assertTrue(reply.contains("background", ignoreCase = true))
 
-        val (linkReply, linkSource) = answerFromLibrary(PREVIEW_LIBRARY_CLIPS, "Show the link", contextClip = source)
+        val (linkReply, linkSource) = answerFromLibrary(TEST_PREVIEW_CLIPS, "Show the link", contextClip = source)
         assertNotNull(linkSource)
         assertEquals("bg-remover", linkSource?.id)
         assertEquals("https://www.instagram.com/reel/SampleBgCut1/", linkReply)
 
-        val (missingReply, missingSource) = answerFromLibrary(PREVIEW_LIBRARY_CLIPS, "quantum physics")
+        val (missingReply, missingSource) = answerFromLibrary(TEST_PREVIEW_CLIPS, "quantum physics")
         assertNull(missingSource)
         assertTrue(missingReply.contains("No saved clip matched"))
     }

@@ -196,7 +196,7 @@ fun DumpYardNavHost(
                             duration = SnackbarDuration.Short,
                         )
                         if (res == SnackbarResult.ActionPerformed) {
-                            libraryViewModel.restoreClip(removed)
+                            libraryViewModel.restoreLastRemoved()
                         }
                     }
                 },

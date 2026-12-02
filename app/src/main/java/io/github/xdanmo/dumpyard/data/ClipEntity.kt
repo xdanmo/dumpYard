@@ -10,10 +10,11 @@ import io.github.xdanmo.dumpyard.library.ClipKind
 import io.github.xdanmo.dumpyard.library.SavedClip
 import org.json.JSONArray
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
-import java.util.Base64
 import java.util.Date
 import java.util.Locale
+import kotlin.math.sqrt
 
 enum class ClipIntakeStatus {
     QUEUED,
@@ -23,7 +24,6 @@ enum class ClipIntakeStatus {
     READY,
     WAITING_QUOTA,
     FAILED,
-    SAMPLE,
 }
 
 enum class DownloadErrorKind {
@@ -39,7 +39,11 @@ enum class DownloadErrorKind {
 
 @Entity(
     tableName = "clips",
-    indices = [Index(value = ["canonicalId"], unique = true)],
+    indices = [
+        Index(value = ["canonicalId"], unique = true),
+        Index(value = ["createdAtMs"]),
+        Index(value = ["intakeStatus"]),
+    ],
 )
 data class ClipEntity(
     @PrimaryKey val id: String,
@@ -57,11 +61,45 @@ data class ClipEntity(
     val errorKind: String? = null,
     val errorMessage: String? = null,
     val retryActionLabel: String? = null,
-    val sampleDateLabel: String? = null,
-    val isSample: Boolean = false,
-    val embeddingText: String? = null,
+    val embedding: ByteArray? = null,
+    val embeddingDim: Int? = null,
+    val embeddingModel: String? = null,
     val searchDocument: String = "",
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ClipEntity) return false
+        return id == other.id &&
+            canonicalId == other.canonicalId &&
+            platform == other.platform &&
+            kind == other.kind &&
+            normalizedUrl == other.normalizedUrl &&
+            intakeStatus == other.intakeStatus &&
+            createdAtMs == other.createdAtMs &&
+            updatedAtMs == other.updatedAtMs &&
+            title == other.title &&
+            summary == other.summary &&
+            tagsJson == other.tagsJson &&
+            mentionsJson == other.mentionsJson &&
+            errorKind == other.errorKind &&
+            errorMessage == other.errorMessage &&
+            retryActionLabel == other.retryActionLabel &&
+            embedding.contentEquals(other.embedding) &&
+            embeddingDim == other.embeddingDim &&
+            embeddingModel == other.embeddingModel &&
+            searchDocument == other.searchDocument
+    }
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + canonicalId.hashCode()
+        result = 31 * result + createdAtMs.hashCode()
+        result = 31 * result + updatedAtMs.hashCode()
+        result = 31 * result + title.hashCode()
+        result = 31 * result + (embedding?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 @Fts4(contentEntity = ClipEntity::class, tokenizer = FtsOptions.TOKENIZER_UNICODE61)
 @Entity(tableName = "clips_fts")
@@ -71,7 +109,7 @@ data class ClipFtsEntity(
     val searchDocument: String,
 )
 
-/** Lightweight Room projection omitting large embedding vectors and search index text. */
+/** Lightweight Room projection omitting large embedding blobs and FTS searchDocument text. */
 data class ClipListRow(
     val id: String,
     val canonicalId: String,
@@ -88,8 +126,7 @@ data class ClipListRow(
     val errorKind: String? = null,
     val errorMessage: String? = null,
     val retryActionLabel: String? = null,
-    val sampleDateLabel: String? = null,
-    val isSample: Boolean = false,
+    val hasEmbedding: Boolean = false,
 )
 
 fun ClipListRow.toSavedClip(): SavedClip = mapToSavedClip(
@@ -106,8 +143,7 @@ fun ClipListRow.toSavedClip(): SavedClip = mapToSavedClip(
     errorKind = errorKind,
     errorMessage = errorMessage,
     retryActionLabel = retryActionLabel,
-    sampleDateLabel = sampleDateLabel,
-    isSample = isSample,
+    hasEmbedding = hasEmbedding,
 )
 
 fun ClipEntity.toSavedClip(): SavedClip = mapToSavedClip(
@@ -124,8 +160,7 @@ fun ClipEntity.toSavedClip(): SavedClip = mapToSavedClip(
     errorKind = errorKind,
     errorMessage = errorMessage,
     retryActionLabel = retryActionLabel,
-    sampleDateLabel = sampleDateLabel,
-    isSample = isSample,
+    hasEmbedding = embedding != null,
 )
 
 private fun mapToSavedClip(
@@ -142,8 +177,7 @@ private fun mapToSavedClip(
     errorKind: String?,
     errorMessage: String?,
     retryActionLabel: String?,
-    sampleDateLabel: String?,
-    isSample: Boolean,
+    hasEmbedding: Boolean,
 ): SavedClip {
     val parsedKind = runCatching { ClipKind.valueOf(kind) }.getOrDefault(ClipKind.Reel)
     val parsedStatus = runCatching { ClipIntakeStatus.valueOf(intakeStatus) }.getOrDefault(ClipIntakeStatus.QUEUED)
@@ -161,18 +195,14 @@ private fun mapToSavedClip(
         errorMessage = errorMessage,
         retryActionLabel = retryActionLabel,
         kind = parsedKind,
-        timeLabel = if (isSample) {
-            (sampleDateLabel ?: "").substringAfter("· ", sampleDateLabel ?: "").ifBlank { "Sample" }
-        } else {
-            formatTimeLabel(createdAtMs)
-        },
+        timeLabel = formatTimeLabel(createdAtMs),
         isAnalyzing = parsedStatus == ClipIntakeStatus.QUEUED ||
             parsedStatus == ClipIntakeStatus.DOWNLOADING ||
             parsedStatus == ClipIntakeStatus.ANALYZING ||
             parsedStatus == ClipIntakeStatus.INDEXING,
-        isSample = isSample,
         sourceUrl = normalizedUrl.ifBlank { null },
         createdAtMs = createdAtMs,
+        hasEmbedding = hasEmbedding,
     )
 }
 
@@ -185,7 +215,7 @@ fun SavedClip.toEntity(platformFallback: ClipPlatform = ClipPlatform.INSTAGRAM):
     }
     val base = ClipEntity(
         id = id,
-        canonicalId = canonicalId.ifBlank { "sample:$id" },
+        canonicalId = canonicalId.ifBlank { id },
         platform = platformName,
         kind = kind.name,
         normalizedUrl = sourceUrl.orEmpty(),
@@ -199,32 +229,48 @@ fun SavedClip.toEntity(platformFallback: ClipPlatform = ClipPlatform.INSTAGRAM):
         errorKind = errorKind?.name,
         errorMessage = errorMessage,
         retryActionLabel = retryActionLabel,
-        sampleDateLabel = if (isSample) timeLabel else null,
-        isSample = isSample,
     )
     return base.copy(searchDocument = base.buildSearchDocument())
 }
 
-fun ClipEntity.buildSearchDocument(): String =
-    (listOf(title, summary.orEmpty()) + decodeStringList(mentionsJson) + decodeStringList(tagsJson))
-        .map { it.trim() }
-        .filter { it.isNotEmpty() && !it.equals("not mentioned", ignoreCase = true) }
-        .joinToString(" ")
+/** Single canonical text builder shared by Room FTS searchDocument and Gemini embeddings. */
+fun buildIndexText(
+    title: String,
+    summary: String?,
+    mentions: List<String>,
+    tags: List<String>,
+    extras: List<String> = emptyList(),
+): String = (listOf(title, summary.orEmpty()) + mentions + tags + extras)
+    .map { it.trim() }
+    .filter { it.isNotEmpty() && !it.equals("not mentioned", ignoreCase = true) }
+    .joinToString("\n")
+    .take(8_000)
 
-fun encodeEmbedding(vector: FloatArray): String {
-    val buf = ByteBuffer.allocate(vector.size * 4)
-    vector.forEach { buf.putFloat(it) }
-    return Base64.getEncoder().encodeToString(buf.array())
+fun ClipEntity.buildSearchDocument(): String =
+    buildIndexText(title, summary, decodeStringList(mentionsJson), decodeStringList(tagsJson))
+
+fun normalizeL2(vector: FloatArray): FloatArray {
+    var normSq = 0.0
+    for (v in vector) {
+        val dv = v.toDouble()
+        normSq += dv * dv
+    }
+    val norm = sqrt(normSq)
+    if (norm <= 1e-12) return vector.copyOf()
+    return FloatArray(vector.size) { idx -> (vector[idx] / norm).toFloat() }
 }
 
-fun decodeEmbedding(encoded: String?): FloatArray? {
-    if (encoded.isNullOrBlank()) return null
-    return runCatching {
-        val bytes = Base64.getDecoder().decode(encoded)
-        if (bytes.isEmpty() || bytes.size % 4 != 0) return null
-        val buf = ByteBuffer.wrap(bytes)
-        FloatArray(bytes.size / 4) { buf.getFloat() }
-    }.getOrNull()
+fun FloatArray.toBlob(): ByteArray {
+    val normalized = normalizeL2(this)
+    val buf = ByteBuffer.allocate(normalized.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+    normalized.forEach { buf.putFloat(it) }
+    return buf.array()
+}
+
+fun ByteArray?.toFloatArray(): FloatArray? {
+    if (this == null || isEmpty() || size % 4 != 0) return null
+    val buf = ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN)
+    return FloatArray(size / 4) { buf.getFloat() }
 }
 
 internal fun encodeStringList(items: List<String>): String = JSONArray(items).toString()

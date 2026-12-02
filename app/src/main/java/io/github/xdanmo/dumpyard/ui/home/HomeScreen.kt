@@ -739,7 +739,7 @@ private fun MasonryClipCard(
                 ClipIntakeStatus.INDEXING -> "Indexing search…"
                 ClipIntakeStatus.WAITING_QUOTA -> "Waiting for quota"
                 ClipIntakeStatus.FAILED -> clip.retryActionLabel ?: "Tap to retry"
-                ClipIntakeStatus.READY, ClipIntakeStatus.SAMPLE -> null
+                ClipIntakeStatus.READY -> null
             }
             if (activeStatusLabel != null) {
                 Text(

@@ -22,6 +22,8 @@ import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.data.DownloadErrorKind
 import io.github.xdanmo.dumpyard.data.DumpYardDatabase
+import io.github.xdanmo.dumpyard.data.TxRunner
+import io.github.xdanmo.dumpyard.data.toBlob
 import io.github.xdanmo.dumpyard.downloader.DownloaderUpdateResult
 import io.github.xdanmo.dumpyard.downloader.MediaDownloader
 import io.github.xdanmo.dumpyard.downloader.TempVideoDownload
@@ -68,7 +70,7 @@ class Phase2IntakePipelineTest {
         preferences = AppPreferences(context, keyVault)
         preferences.saveApiKey("AIzaSyPipeKey1234")
         preferences.setWifiOnlyDownloads(false)
-        repository = ClipRepository(db.clipDao(), preferences)
+        repository = ClipRepository(db.clipDao(), TxRunner(db))
     }
 
     @After
@@ -511,5 +513,50 @@ class Phase2IntakePipelineTest {
         }
         BackupManager(repository, manager).importFromZip(ByteArrayInputStream(zos.toByteArray()))
         assertEquals(ClipIntakeStatus.QUEUED, repository.findByCanonicalId("youtube:Imp1")!!.intakeStatus)
+    }
+
+    @Test
+    fun undoDeletePreservesFullEntityAndTagMergeIsTransactional(): Unit = runBlocking {
+        val blob = floatArrayOf(1f, 0f, 0f).toBlob()
+        val original = io.github.xdanmo.dumpyard.data.ClipEntity(
+            id = "youtube:Undo1",
+            canonicalId = "youtube:Undo1",
+            platform = "YOUTUBE",
+            kind = "Short",
+            normalizedUrl = "https://www.youtube.com/shorts/Undo1",
+            intakeStatus = ClipIntakeStatus.READY.name,
+            createdAtMs = 12345L,
+            updatedAtMs = 67890L,
+            title = "Undo Full Test",
+            summary = "Preserves vector & timestamps.",
+            tagsJson = "[\"alpha\",\"beta\"]",
+            mentionsJson = "[\"Item (app)\"]",
+            embedding = blob,
+            embeddingDim = 3,
+            embeddingModel = "gemini-embedding-001",
+            searchDocument = "Undo Full Test\nPreserves vector & timestamps.\nItem (app)\nalpha\nbeta",
+        )
+        assertTrue(repository.insertNewSave(original))
+
+        val saved = repository.findByCanonicalId("youtube:Undo1")!!
+        val deleted = repository.removeClip(saved)
+        assertNotNull(deleted)
+        assertEquals(original, deleted)
+        repository.restoreEntity(deleted!!)
+        assertEquals(original, repository.findEntityById("youtube:Undo1"))
+
+        val clip2 = original.copy(
+            id = "youtube:Undo2",
+            canonicalId = "youtube:Undo2",
+            normalizedUrl = "https://www.youtube.com/shorts/Undo2",
+        )
+        assertTrue(repository.insertNewSave(clip2))
+        runCatching {
+            repository.transformTagAcrossClips("alpha", "gamma") {
+                throw IllegalStateException("abort tx")
+            }
+        }
+        assertTrue(repository.findByCanonicalId("youtube:Undo1")!!.tags.contains("alpha"))
+        assertTrue(repository.findByCanonicalId("youtube:Undo2")!!.tags.contains("alpha"))
     }
 }

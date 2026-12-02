@@ -1,5 +1,6 @@
 package io.github.xdanmo.dumpyard.ai
 
+import io.github.xdanmo.dumpyard.data.normalizeL2
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,7 @@ class GeminiEmbedder internal constructor(
                 put("model", "models/$EMBEDDING_MODEL")
                 put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", cleanText))))
                 put("taskType", if (isQuery) "RETRIEVAL_QUERY" else "RETRIEVAL_DOCUMENT")
+                put("outputDimensionality", EMBEDDING_DIM)
             }.toString()
 
             try {
@@ -53,13 +55,14 @@ class GeminiEmbedder internal constructor(
 
     companion object {
         const val EMBEDDING_MODEL = "gemini-embedding-001"
+        const val EMBEDDING_DIM = 768
     }
 }
 
 internal fun parseEmbeddingValues(body: String): FloatArray? = runCatching {
     val values = JSONObject(body).getJSONObject("embedding").getJSONArray("values")
     if (values.length() == 0) return@runCatching null
-    FloatArray(values.length()) { idx -> values.getDouble(idx).toFloat() }
+    normalizeL2(FloatArray(values.length()) { idx -> values.getDouble(idx).toFloat() })
 }.getOrNull()
 
 fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {

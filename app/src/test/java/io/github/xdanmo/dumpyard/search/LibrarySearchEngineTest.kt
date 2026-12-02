@@ -2,8 +2,9 @@ package io.github.xdanmo.dumpyard.search
 
 import io.github.xdanmo.dumpyard.ai.cosineSimilarity
 import io.github.xdanmo.dumpyard.ai.parseEmbeddingValues
-import io.github.xdanmo.dumpyard.data.decodeEmbedding
-import io.github.xdanmo.dumpyard.data.encodeEmbedding
+import io.github.xdanmo.dumpyard.data.buildIndexText
+import io.github.xdanmo.dumpyard.data.toBlob
+import io.github.xdanmo.dumpyard.data.toFloatArray
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -26,16 +27,34 @@ class LibrarySearchEngineTest {
     }
 
     @Test
-    fun `embedding round-trip Base64 and cosine similarity stay accurate`() {
-        val v1 = floatArrayOf(0.8f, 0.6f, 0f)
-        val decoded = decodeEmbedding(encodeEmbedding(v1))
+    fun `embedding blob round-trip normalizes L2 and preserves cosine similarity`() {
+        val raw = floatArrayOf(3f, 4f, 0f)
+        val decoded = raw.toBlob().toFloatArray()
         assertNotNull(decoded)
-        assertArrayEquals(v1, decoded!!, 0.0001f)
-        assertEquals(1.0f, cosineSimilarity(v1, decoded), 0.0001f)
+        assertArrayEquals(floatArrayOf(0.6f, 0.8f, 0f), decoded!!, 0.0001f)
+        assertEquals(1.0f, cosineSimilarity(raw, decoded), 0.0001f)
 
-        val parsed = parseEmbeddingValues("""{"embedding":{"values":[0.5,-0.25,0.75]}}""")
+        val parsed = parseEmbeddingValues("""{"embedding":{"values":[3.0,4.0,0.0]}}""")
         assertNotNull(parsed)
-        assertEquals(3, parsed!!.size)
+        assertArrayEquals(floatArrayOf(0.6f, 0.8f, 0f), parsed!!, 0.0001f)
+    }
+
+    @Test
+    fun `buildIndexText skips not-mentioned noise consistently`() {
+        val doc1 = buildIndexText(
+            title = "  Raycast  ",
+            summary = "Launcher app",
+            mentions = listOf("not mentioned", "Raycast (app)"),
+            tags = listOf("tools", ""),
+        )
+        val doc2 = buildIndexText(
+            title = "Raycast",
+            summary = "Launcher app",
+            mentions = listOf("Raycast (app)"),
+            tags = listOf("tools"),
+        )
+        assertEquals(doc1, doc2)
+        assertFalse(doc1.contains("not mentioned"))
     }
 
     @Test
