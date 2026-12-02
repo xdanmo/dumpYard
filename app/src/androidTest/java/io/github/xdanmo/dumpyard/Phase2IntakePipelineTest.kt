@@ -10,6 +10,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.xdanmo.dumpyard.ai.ChatClientResult
 import io.github.xdanmo.dumpyard.ai.GeminiVideoAnalysis
 import io.github.xdanmo.dumpyard.ai.LibraryChatClient
 import io.github.xdanmo.dumpyard.ai.RagChatReply
@@ -357,12 +358,15 @@ class Phase2IntakePipelineTest {
                 floatArrayOf(0f, 1f, 0f)
             }
         }
-        val chatClient = LibraryChatClient { _, retrieved, _, _, _ ->
-            val first = retrieved.firstOrNull() ?: return@LibraryChatClient null
-            RagChatReply(
-                answer = "Try ${first.title}.",
-                citedClipIds = listOf(first.id),
-                followUpSuggestions = listOf("Show the link"),
+        val chatClient = LibraryChatClient { _, retrieved, _, _, _, _ ->
+            val first = retrieved.firstOrNull()
+                ?: return@LibraryChatClient ChatClientResult.Failure(io.github.xdanmo.dumpyard.ai.ChatFailureReason.PARSE)
+            ChatClientResult.Success(
+                RagChatReply(
+                    answer = "Try ${first.title}.",
+                    citedClipIds = listOf(first.id),
+                    followUpSuggestions = listOf("Show the link"),
+                ),
             )
         }
 

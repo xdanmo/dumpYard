@@ -4,6 +4,7 @@ import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
 import io.github.xdanmo.dumpyard.data.DownloadErrorKind
 import io.github.xdanmo.dumpyard.intake.ClipPlatform
 import io.github.xdanmo.dumpyard.intake.classifyClipLink
+import io.github.xdanmo.dumpyard.search.scoreAndFilterKeywordMatches
 
 enum class ClipKind(val label: String) {
     Reel("Reel"),
@@ -65,61 +66,9 @@ fun ClipLinkStatus.statusText(): String = when (this) {
     is ClipLinkStatus.Unsupported -> reason
 }
 
-/** Filters clips across title, description, mentioned items, and tags for inline Search. */
-fun searchClips(clips: List<SavedClip>, query: String): List<SearchMatch> {
-    val q = query.trim()
-    val searchable = clips.filterNot { it.isAnalyzing }
-    if (q.isEmpty()) {
-        return searchable.map { clip ->
-            SearchMatch(
-                clip = clip,
-                matchedInTitle = false,
-                subline = clip.tags.firstOrNull() ?: clip.kind.label,
-            )
-        }
-    }
-    return searchable.mapNotNull { clip ->
-        val inTitle = clip.title.contains(q, ignoreCase = true)
-        val snippet = clip.snippet.orEmpty()
-        val inSnippet = snippet.contains(q, ignoreCase = true)
-        val inMentions = clip.mentions.any { it.contains(q, ignoreCase = true) }
-        val inTags = clip.tags.any { it.contains(q, ignoreCase = true) }
-        when {
-            inTitle -> SearchMatch(clip = clip, matchedInTitle = true, subline = "Title match")
-            inSnippet -> SearchMatch(
-                clip = clip,
-                matchedInTitle = false,
-                subline = "Summary: ${extractMatchSnippet(snippet, q)}",
-            )
-            inMentions -> SearchMatch(
-                clip = clip,
-                matchedInTitle = false,
-                subline = "Mentioned: ${clip.mentions.first { it.contains(q, ignoreCase = true) }}",
-            )
-            inTags -> SearchMatch(
-                clip = clip,
-                matchedInTitle = false,
-                subline = "Tag: ${clip.tags.first { it.contains(q, ignoreCase = true) }}",
-            )
-            else -> null
-        }
-    }
-}
-
-private fun extractMatchSnippet(text: String, query: String): String {
-    val idx = text.indexOf(query, ignoreCase = true)
-    if (idx < 0) return text
-    val start = (idx - 12).coerceAtLeast(0).let { s ->
-        if (s == 0) 0 else text.indexOf(' ', s).takeIf { it in s..idx }?.plus(1) ?: s
-    }
-    val rawEnd = (idx + query.length + 18).coerceAtMost(text.length)
-    val end = if (rawEnd == text.length) rawEnd else {
-        text.lastIndexOf(' ', rawEnd).takeIf { it >= idx + query.length } ?: rawEnd
-    }
-    val prefix = if (start > 0) "…" else ""
-    val suffix = if (end < text.length) "…" else ""
-    return prefix + text.substring(start, end).trim() + suffix
-}
+/** Filters and ranks clips across title, description, mentioned items, and tags using the shared scorer. */
+fun searchClips(clips: List<SavedClip>, query: String): List<SearchMatch> =
+    scoreAndFilterKeywordMatches(clips, query).map { it.match }
 
 private val STOP_WORDS = setOf(
     "the", "and", "for", "that", "this", "with", "what", "was", "show",

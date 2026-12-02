@@ -33,6 +33,12 @@ class AppPreferences(
     private val _autoUpdateDownloader = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE_DOWNLOADER, true))
     val autoUpdateDownloader: StateFlow<Boolean> = _autoUpdateDownloader.asStateFlow()
 
+    private val _askContextLimit = MutableStateFlow(
+        prefs.getInt(KEY_ASK_CONTEXT_LIMIT, DEFAULT_ASK_CONTEXT_LIMIT)
+            .takeIf { it in ASK_CONTEXT_OPTIONS } ?: DEFAULT_ASK_CONTEXT_LIMIT,
+    )
+    val askContextLimit: StateFlow<Int> = _askContextLimit.asStateFlow()
+
     private val _hasCookies = MutableStateFlow(keyVault.hasCookies())
     val hasCookies: StateFlow<Boolean> = _hasCookies.asStateFlow()
 
@@ -92,6 +98,12 @@ class AppPreferences(
         _autoUpdateDownloader.value = enabled
     }
 
+    fun setAskContextLimit(limit: Int) {
+        val valid = if (limit in ASK_CONTEXT_OPTIONS) limit else DEFAULT_ASK_CONTEXT_LIMIT
+        prefs.edit().putInt(KEY_ASK_CONTEXT_LIMIT, valid).apply()
+        _askContextLimit.value = valid
+    }
+
     @WorkerThread
     fun saveApiKey(rawKey: String) {
         keyVault.saveKey(rawKey)
@@ -128,6 +140,9 @@ class AppPreferences(
         const val KEY_WIFI_ONLY = "wifi_only_downloads"
         const val KEY_BATTERY_SAVER_AWARE = "battery_saver_aware"
         const val KEY_AUTO_UPDATE_DOWNLOADER = "auto_update_downloader"
+        const val KEY_ASK_CONTEXT_LIMIT = "ask_context_limit"
+        const val DEFAULT_ASK_CONTEXT_LIMIT = 5
+        val ASK_CONTEXT_OPTIONS = listOf(3, 5, 8, 12)
         private const val KEY_YTDLP_VERSION = "ytdlp_version"
         private const val KEY_YTDLP_LAST_CHECK_MS = "ytdlp_last_check_ms"
         private const val KEY_CONSECUTIVE_FAILURES = "consecutive_dl_failures"

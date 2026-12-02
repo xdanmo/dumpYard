@@ -55,6 +55,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.xdanmo.dumpyard.ai.ChatFailureReason
+import io.github.xdanmo.dumpyard.ai.ChatHistoryMessage
 import io.github.xdanmo.dumpyard.data.ClipEditDraft
 import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
 import io.github.xdanmo.dumpyard.library.SavedClip
@@ -87,6 +89,7 @@ private data class AskTurn(
     val citedClips: List<SavedClip>,
     val suggestions: List<String> = emptyList(),
     val usedGemini: Boolean = false,
+    val fallbackReason: ChatFailureReason? = null,
 )
 
 private val STARTER_PROMPTS = listOf(
@@ -101,7 +104,15 @@ fun AskScreen(
     clips: List<SavedClip>,
     initialPrompt: String?,
     onBack: () -> Unit,
-    onAskQuestion: (suspend (question: String, historySummary: String, contextClip: SavedClip?) -> AskAnswerResult)? = null,
+    onAskQuestion: (
+        suspend (
+            question: String,
+            historyTurns: List<ChatHistoryMessage>,
+            contextClip: SavedClip?,
+            onStreamDelta: suspend (String) -> Unit,
+        ) -> AskAnswerResult
+    )? = null,
+    findSimilarClips: (String) -> List<SavedClip> = { emptyList() },
     onRetryClip: (String) -> Unit = {},
     onReanalyzeClip: (String) -> Unit = {},
     onSaveClipEdits: (String, ClipEditDraft) -> Unit = { _, _ -> },
@@ -133,6 +144,8 @@ fun AskScreen(
     }
     var composerText by rememberSaveable { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
+    var streamingPrompt by remember { mutableStateOf<String?>(null) }
+    var streamingAnswer by remember { mutableStateOf("") }
     var inspectingClipId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingAutoScroll by remember { mutableStateOf(turns.isNotEmpty()) }
     val inspectingClip = remember(clips, inspectingClipId) {
@@ -152,13 +165,22 @@ fun AskScreen(
             return
         }
 
-        val history = turns.takeLast(3).joinToString("\n") { "Q: ${it.prompt}\nA: ${it.answer}" }
+        val history = turns.takeLast(6).map { ChatHistoryMessage(it.prompt, it.answer) }
+        streamingPrompt = clean
+        streamingAnswer = ""
         isThinking = true
         scope.launch {
-            val res = runCatchingCancellable { onAskQuestion(clean, history, contextClip) }
+            val res = runCatchingCancellable {
+                onAskQuestion(clean, history, contextClip) { partial ->
+                    streamingAnswer = partial
+                    pendingAutoScroll = true
+                }
+            }
                 .onFailure { AppDiagnostics.logError("Ask", it) }
                 .getOrNull()
             isThinking = false
+            streamingPrompt = null
+            streamingAnswer = ""
             if (res != null) {
                 turns.add(
                     AskTurn(
@@ -167,6 +189,7 @@ fun AskScreen(
                         citedClips = res.citedClips,
                         suggestions = res.suggestions,
                         usedGemini = res.usedGemini,
+                        fallbackReason = res.fallbackReason,
                     ),
                 )
             } else {
@@ -319,7 +342,12 @@ fun AskScreen(
                                 color = TextSecondary,
                             )
                             Text(
-                                text = if (turn.usedGemini) "Grounded in saved library · Gemini" else "Offline local library match",
+                                text = when {
+                                    turn.usedGemini -> "Grounded in saved library · Gemini"
+                                    turn.fallbackReason != null ->
+                                        "Answered from your library only — ${turn.fallbackReason.userLabel}"
+                                    else -> "Offline local library match"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextMuted,
                             )
@@ -362,6 +390,37 @@ fun AskScreen(
                     }
 
                     if (isThinking) {
+                        streamingPrompt?.let { pendingQ ->
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .widthIn(max = 290.dp),
+                                    shape = RoundedCornerShape(
+                                        topStart = 16.dp,
+                                        topEnd = 16.dp,
+                                        bottomEnd = 4.dp,
+                                        bottomStart = 16.dp,
+                                    ),
+                                    color = BgRaised,
+                                    border = BorderStroke(1.dp, Hairline),
+                                ) {
+                                    Text(
+                                        text = pendingQ,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (streamingAnswer.isNotEmpty()) {
+                            Text(
+                                text = streamingAnswer,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -373,7 +432,7 @@ fun AskScreen(
                                 color = Accent,
                             )
                             Text(
-                                text = "Searching your saved clips…",
+                                text = if (streamingAnswer.isEmpty()) "Searching your saved clips…" else "Streaming answer…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted,
                             )
@@ -459,8 +518,11 @@ fun AskScreen(
     }
 
     inspectingClip?.let { clip ->
+        val similarClips = remember(clip.id, clips) { findSimilarClips(clip.id) }
         ClipDetailModalSheet(
             clip = clip,
+            similarClips = similarClips,
+            onSelectSimilar = { inspectingClipId = it.id },
             onDismiss = { inspectingClipId = null },
             onAskAbout = {
                 inspectingClipId = null

@@ -61,6 +61,7 @@ class SettingsViewModel(
     val wifiOnlyDownloads: StateFlow<Boolean> = preferences.wifiOnlyDownloads
     val batterySaverAware: StateFlow<Boolean> = preferences.batterySaverAware
     val autoUpdateDownloader: StateFlow<Boolean> = preferences.autoUpdateDownloader
+    val askContextLimit: StateFlow<Int> = preferences.askContextLimit
     val ytdlpVersion: StateFlow<String?> = preferences.ytdlpVersion
     val lastYtdlpUpdateCheckMs: StateFlow<Long> = preferences.lastYtdlpUpdateCheckMs
     val hasCookies: StateFlow<Boolean> = preferences.hasCookies
@@ -90,6 +91,10 @@ class SettingsViewModel(
 
     fun setAutoUpdateDownloader(enabled: Boolean) {
         preferences.setAutoUpdateDownloader(enabled)
+    }
+
+    fun setAskContextLimit(limit: Int) {
+        preferences.setAskContextLimit(limit)
     }
 
     fun refreshTags() {

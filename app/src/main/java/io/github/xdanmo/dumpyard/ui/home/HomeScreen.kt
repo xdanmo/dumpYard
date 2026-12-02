@@ -93,7 +93,7 @@ import io.github.xdanmo.dumpyard.library.SavedClip
 import io.github.xdanmo.dumpyard.library.parseClipLink
 import io.github.xdanmo.dumpyard.library.searchClips
 import io.github.xdanmo.dumpyard.library.statusText
-import kotlinx.coroutines.delay
+import io.github.xdanmo.dumpyard.search.SearchState
 import io.github.xdanmo.dumpyard.ui.common.AccentPrimaryButton
 import io.github.xdanmo.dumpyard.ui.common.AppIcon
 import io.github.xdanmo.dumpyard.ui.common.AppIconKind
@@ -126,8 +126,9 @@ fun HomeScreen(
     onConsumedOpenClip: () -> Unit = {},
     pendingOpenFailedFilter: Boolean = false,
     onConsumedFailedFilter: () -> Unit = {},
-    hybridSearchIds: List<String>? = null,
+    searchState: SearchState = SearchState.Idle,
     onSearchQueryChanged: (String) -> Unit = {},
+    findSimilarClips: (String) -> List<SavedClip> = { emptyList() },
     onOpenSettings: () -> Unit,
     onOpenAsk: (String?) -> Unit,
     onAddClipLink: (String) -> Unit,
@@ -175,18 +176,9 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(searchQuery) {
-        val clean = searchQuery.trim()
-        if (clean.isEmpty()) {
-            onSearchQueryChanged("")
-        } else {
-            delay(160)
-            onSearchQueryChanged(clean)
-        }
-    }
-
     BackHandler(enabled = isSearchActive) {
         searchQuery = ""
+        onSearchQueryChanged("")
         isSearchActive = false
         focusManager.clearFocus()
     }
@@ -208,26 +200,21 @@ fun HomeScreen(
         selectedTagFilter,
         filterFailedOnly,
         searchQuery,
-        hybridSearchIds,
+        searchState,
     ) {
         val scoped = clips.filter { clip ->
             val tagOk = selectedTagFilter == null || clip.tags.any { it.equals(selectedTagFilter, ignoreCase = true) }
             val failedOk = !filterFailedOnly || clip.intakeStatus == ClipIntakeStatus.FAILED || clip.intakeStatus == ClipIntakeStatus.WAITING_QUOTA
             tagOk && failedOk
         }
-        if (searchQuery.isBlank()) {
+        val cleanQuery = searchQuery.trim()
+        if (cleanQuery.isEmpty()) {
             scoped
+        } else if (searchState is SearchState.Results && searchState.query == cleanQuery) {
+            val allowedByFilter = scoped.associateBy { it.id }
+            searchState.orderedIds.mapNotNull { allowedByFilter[it] }
         } else {
-            val local = searchClips(scoped, searchQuery).map { it.clip }
-            if (hybridSearchIds.isNullOrEmpty()) {
-                local
-            } else {
-                val allowedByFilter = scoped.associateBy { it.id }
-                val merged = LinkedHashMap<String, SavedClip>()
-                local.forEach { merged[it.id] = it }
-                hybridSearchIds.forEach { id -> allowedByFilter[id]?.let { merged.putIfAbsent(id, it) } }
-                merged.values.toList()
-            }
+            searchClips(scoped, cleanQuery).map { it.clip }
         }
     }
 
@@ -337,6 +324,7 @@ fun HomeScreen(
                                     .size(40.dp)
                                     .clickable(role = Role.Button) {
                                         searchQuery = ""
+                                        onSearchQueryChanged("")
                                         isSearchActive = false
                                         focusManager.clearFocus()
                                     }
@@ -347,7 +335,10 @@ fun HomeScreen(
                             }
                             BasicTextField(
                                 value = searchQuery,
-                                onValueChange = { searchQuery = it },
+                                onValueChange = {
+                                    searchQuery = it
+                                    onSearchQueryChanged(it)
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .focusRequester(searchFocusRequester)
@@ -378,7 +369,10 @@ fun HomeScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(40.dp)
-                                        .clickable(role = Role.Button) { searchQuery = "" }
+                                        .clickable(role = Role.Button) {
+                                            searchQuery = ""
+                                            onSearchQueryChanged("")
+                                        }
                                         .semantics { contentDescription = "Clear search" },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -656,8 +650,11 @@ fun HomeScreen(
         }
 
         inspectingClip?.let { clip ->
+            val similarClips = remember(clip.id, clips) { findSimilarClips(clip.id) }
             ClipDetailModalSheet(
                 clip = clip,
+                similarClips = similarClips,
+                onSelectSimilar = { inspectingClipId = it.id },
                 onDismiss = { inspectingClipId = null },
                 onAskAbout = {
                     val prompt = clip.title

@@ -67,6 +67,8 @@ import io.github.xdanmo.dumpyard.ui.theme.TextSecondary
 @Composable
 internal fun ClipDetailModalSheet(
     clip: SavedClip,
+    similarClips: List<SavedClip> = emptyList(),
+    onSelectSimilar: ((SavedClip) -> Unit)? = null,
     onDismiss: () -> Unit,
     onAskAbout: () -> Unit,
     onRetry: (() -> Unit)? = null,
@@ -274,6 +276,38 @@ internal fun ClipDetailModalSheet(
                                     color = TextSecondary,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (similarClips.isNotEmpty() && onSelectSimilar != null) {
+                    HorizontalDivider(color = Hairline)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionLabel("Similar clips")
+                        similarClips.take(3).forEach { sim ->
+                            Surface(
+                                onClick = { onSelectSimilar(sim) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = BgRaised,
+                                border = BorderStroke(1.dp, Hairline),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = sim.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    AppIcon(kind = AppIconKind.ArrowForward, tint = TextMuted, size = 14.dp)
+                                }
                             }
                         }
                     }

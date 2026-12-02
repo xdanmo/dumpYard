@@ -19,11 +19,15 @@ import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
 import io.github.xdanmo.dumpyard.queue.NetworkStatusProvider
 import io.github.xdanmo.dumpyard.queue.WorkManagerScheduler
 import io.github.xdanmo.dumpyard.queue.WorkScheduler
+import io.github.xdanmo.dumpyard.search.EmbeddingIndex
 import io.github.xdanmo.dumpyard.search.LibrarySearchEngine
 import io.github.xdanmo.dumpyard.settings.AppPreferences
 import io.github.xdanmo.dumpyard.settings.KeyVault
 import io.github.xdanmo.dumpyard.ui.settings.SettingsViewModel
 import io.github.xdanmo.dumpyard.ui.setup.SetupViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
@@ -44,7 +48,8 @@ val appModule = module {
     single<NetworkStatusProvider> { AndroidNetworkStatusProvider(androidContext()) }
     single<WorkScheduler> { WorkManagerScheduler(androidContext(), get()) }
     single { ClipIntakeManager(get(), get(), get(), get(), get(), get(), get()) }
-    single { LibrarySearchEngine(get(), get(), get(), get(), get()) }
+    single { EmbeddingIndex(get(), CoroutineScope(SupervisorJob() + Dispatchers.Default)) }
+    single { LibrarySearchEngine(get(), get(), get(), get(), get(), get()) }
     single {
         BackupManager(
             repository = get(),
@@ -54,7 +59,7 @@ val appModule = module {
             snapshotDir = File(androidContext().filesDir, "backups"),
         )
     }
-    viewModel { LibraryViewModel(get(), get(), get()) }
+    viewModel { LibraryViewModel(get(), get(), get(), get()) }
     viewModel { SetupViewModel(get(), get()) }
     viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get()) }
 }

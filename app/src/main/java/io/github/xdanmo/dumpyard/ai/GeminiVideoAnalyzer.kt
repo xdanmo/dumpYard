@@ -57,6 +57,19 @@ interface VideoAnalyzer {
 internal interface GeminiMediaTransport {
     fun request(url: String, method: String, body: String?, headers: Map<String, String>): TransportResponse
     fun uploadFileBytes(uploadUrl: String, file: File): TransportResponse
+
+    suspend fun streamRequest(
+        url: String,
+        body: String,
+        headers: Map<String, String>,
+        onLine: suspend (String) -> Unit,
+    ): TransportResponse {
+        val resp = request(url = url, method = "POST", body = body, headers = headers)
+        if (resp.statusCode in 200..299) {
+            resp.body.lineSequence().forEach { line -> onLine(line) }
+        }
+        return resp
+    }
 }
 
 internal data class TransportResponse(
@@ -631,6 +644,40 @@ internal class HttpMediaTransport : GeminiMediaTransport {
                 .filterKeys { it != null }
                 .mapValues { (_, values) -> values.firstOrNull().orEmpty() }
             TransportResponse(statusCode = code, body = text, headers = respHeaders)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    override suspend fun streamRequest(
+        url: String,
+        body: String,
+        headers: Map<String, String>,
+        onLine: suspend (String) -> Unit,
+    ): TransportResponse {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20_000
+            readTimeout = 90_000
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            doOutput = true
+            outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        }
+        return try {
+            val code = conn.responseCode
+            if (code in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    var line = reader.readLine()
+                    while (line != null) {
+                        onLine(line)
+                        line = reader.readLine()
+                    }
+                }
+                TransportResponse(statusCode = code, body = "")
+            } else {
+                val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                TransportResponse(statusCode = code, body = errBody)
+            }
         } finally {
             conn.disconnect()
         }

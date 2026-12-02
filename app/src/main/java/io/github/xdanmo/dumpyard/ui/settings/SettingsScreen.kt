@@ -94,6 +94,7 @@ fun SettingsScreen(
     val wifiOnly by viewModel.wifiOnlyDownloads.collectAsState()
     val batterySaverAware by viewModel.batterySaverAware.collectAsState()
     val autoUpdateDownloader by viewModel.autoUpdateDownloader.collectAsState()
+    val askContextLimit by viewModel.askContextLimit.collectAsState()
     val ytdlpVersion by viewModel.ytdlpVersion.collectAsState()
     val lastUpdateCheckMs by viewModel.lastYtdlpUpdateCheckMs.collectAsState()
     val hasCookies by viewModel.hasCookies.collectAsState()
@@ -664,6 +665,23 @@ fun SettingsScreen(
                             AppIcon(kind = AppIconKind.ArrowForward, tint = TextMuted)
                         },
                     )
+                    GroupedRow(
+                        label = "Ask AI context clips",
+                        supportingText = "Top matching clips included per question ($askContextLimit)",
+                        showDivider = true,
+                        trailing = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AppPreferences.ASK_CONTEXT_OPTIONS.forEach { count ->
+                                    val selected = count == askContextLimit
+                                    MiniActionChip(
+                                        label = "$count",
+                                        selected = selected,
+                                        onClick = { viewModel.setAskContextLimit(count) },
+                                    )
+                                }
+                            }
+                        },
+                    )
                     AnimatedVisibility(visible = expandBackupControls) {
                         Column {
                             HorizontalDivider(color = Hairline)
@@ -845,18 +863,30 @@ fun SettingsScreen(
 private fun MiniActionChip(
     label: String,
     isDanger: Boolean = false,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(8.dp),
-        color = BgRaised,
-        border = BorderStroke(1.dp, if (isDanger) Negative.copy(alpha = 0.5f) else Hairline),
+        color = if (selected) Accent else BgRaised,
+        border = BorderStroke(
+            1.dp,
+            when {
+                isDanger -> Negative.copy(alpha = 0.5f)
+                selected -> Accent
+                else -> Hairline
+            },
+        ),
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (isDanger) Negative else TextSecondary,
+            color = when {
+                isDanger -> Negative
+                selected -> OnAccent
+                else -> TextSecondary
+            },
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
         )
     }

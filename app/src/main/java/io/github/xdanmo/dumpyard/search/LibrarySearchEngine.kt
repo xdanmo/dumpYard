@@ -1,73 +1,122 @@
 package io.github.xdanmo.dumpyard.search
 
+import io.github.xdanmo.dumpyard.ai.ChatClientResult
+import io.github.xdanmo.dumpyard.ai.ChatFailureReason
+import io.github.xdanmo.dumpyard.ai.ChatHistoryMessage
 import io.github.xdanmo.dumpyard.ai.LibraryChatClient
 import io.github.xdanmo.dumpyard.ai.TextEmbedder
-import io.github.xdanmo.dumpyard.ai.cosineSimilarity
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.library.SavedClip
 import io.github.xdanmo.dumpyard.library.answerFromLibrary
-import io.github.xdanmo.dumpyard.library.searchClips
 import io.github.xdanmo.dumpyard.queue.NetworkStatusProvider
+import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.settings.AppPreferences
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.withContext
 
 data class AskAnswerResult(
     val answer: String,
     val citedClips: List<SavedClip>,
     val suggestions: List<String>,
     val usedGemini: Boolean,
+    val fallbackReason: ChatFailureReason? = null,
 )
 
-/** Hybrid search & grounded RAG coordinator using title, description, mentioned items, tags, and video link. */
+/** Hybrid search & grounded RAG coordinator reading vectors from EmbeddingIndex and streaming Ask AI replies. */
 class LibrarySearchEngine(
     private val repository: ClipRepository,
     private val embedder: TextEmbedder,
     private val chatClient: LibraryChatClient,
     private val preferences: AppPreferences,
     private val networkStatus: NetworkStatusProvider,
+    private val embeddingIndex: EmbeddingIndex? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    private val queryEmbedCache = QueryEmbedCache(clockMs = clockMs)
+
+    fun searchFlow(
+        clips: List<SavedClip>,
+        rawQuery: String,
+        limit: Int = DEFAULT_SEARCH_LIMIT,
+    ): Flow<SearchState> = flow {
+        val query = rawQuery.trim()
+        if (query.isEmpty()) {
+            emit(SearchState.Idle)
+            return@flow
+        }
+        val searchable = clips.filterNot { it.isAnalyzing }
+        val byId = searchable.associateBy { it.id }
+
+        val keywordScored = scoreAndFilterKeywordMatches(searchable, query)
+        val exactIds = keywordScored.map { it.match.clip.id }
+        val strongExactIds = keywordScored
+            .filter { it.match.matchedInTitle || it.match.subline.startsWith("Mentioned:") }
+            .map { it.match.clip.id }
+            .toSet()
+
+        val rawFtsIds = repository.searchFtsIds(query)
+        val ftsCandidateClips = rawFtsIds.mapNotNull { byId[it] }
+        val rankedFtsIds = scoreAndFilterKeywordMatches(ftsCandidateClips, query)
+            .map { it.match.clip.id }
+            .ifEmpty { rawFtsIds }
+
+        val embeddings = currentEmbeddingMap()
+        val canTrySemantic = query.length >= SearchThresholds.MIN_SEMANTIC_QUERY_CHARS &&
+            embeddings.isNotEmpty() &&
+            (queryEmbedCache.get(query) != null || (networkStatus.isOnline() && !queryEmbedCache.isCircuitOpen()))
+
+        val localFusedIds = fuseHybridRanks(
+            exactIds = exactIds,
+            ftsIds = rankedFtsIds,
+            semanticIds = emptyList(),
+            strongExactIds = strongExactIds,
+        ).take(limit)
+
+        emit(SearchState.Results(query = query, orderedIds = localFusedIds, isRefining = canTrySemantic))
+        if (!canTrySemantic) return@flow
+
+        val queryVec = resolveQueryVector(query)
+        if (queryVec == null) {
+            emit(SearchState.Results(query = query, orderedIds = localFusedIds, isRefining = false))
+            return@flow
+        }
+
+        val semanticRankedIds = scoreSemanticMatches(queryVec, embeddings)
+        val fullFusedIds = fuseHybridRanks(
+            exactIds = exactIds,
+            ftsIds = rankedFtsIds,
+            semanticIds = semanticRankedIds,
+            strongExactIds = strongExactIds,
+        ).take(limit)
+        emit(SearchState.Results(query = query, orderedIds = fullFusedIds, isRefining = false))
+    }
+
     suspend fun hybridSearch(
         clips: List<SavedClip>,
         rawQuery: String,
-        limit: Int = 20,
+        limit: Int = DEFAULT_SEARCH_LIMIT,
     ): List<SavedClip> {
         val query = rawQuery.trim()
         val searchable = clips.filterNot { it.isAnalyzing }
-        if (query.isEmpty()) return searchable
+        if (query.isEmpty()) return searchable.take(limit)
 
-        val ftsIds = repository.searchFtsIds(query)
-        val exactMatches = searchClips(searchable, query)
-        val embeddings = repository.listAllEmbeddings()
-        val semanticRankedIds = if (embeddings.isNotEmpty() && networkStatus.isOnline()) {
-            val apiKey = preferences.readKeyForRequest()
-            val queryVec = if (!apiKey.isNullOrBlank()) embedder.embed(query, apiKey, isQuery = true) else null
-            if (queryVec != null) {
-                embeddings.entries
-                    .map { (id, vec) -> id to cosineSimilarity(queryVec, vec) }
-                    .filter { (_, sim) -> sim >= SEMANTIC_THRESHOLD }
-                    .sortedByDescending { (_, sim) -> sim }
-                    .map { (id, _) -> id }
-            } else {
-                emptyList()
-            }
-        } else {
-            emptyList()
-        }
-
-        val fusedIds = fuseHybridRanks(
-            exactIds = exactMatches.map { it.clip.id },
-            ftsIds = ftsIds,
-            semanticIds = semanticRankedIds,
-            strongExactIds = exactMatches.filter { it.matchedInTitle || it.subline.startsWith("Mentioned:") }.map { it.clip.id }.toSet(),
-        )
+        val state = searchFlow(searchable, query, limit).last()
+        val orderedIds = (state as? SearchState.Results)?.orderedIds.orEmpty()
         val byId = searchable.associateBy { it.id }
-        return fusedIds.mapNotNull { byId[it] }.take(limit)
+        return orderedIds.mapNotNull { byId[it] }
     }
 
     suspend fun askQuestion(
         clips: List<SavedClip>,
         question: String,
-        historySummary: String = "",
+        historyTurns: List<ChatHistoryMessage> = emptyList(),
         contextClip: SavedClip? = null,
+        onStreamDelta: (suspend (String) -> Unit)? = null,
     ): AskAnswerResult {
         val cleanQuestion = question.trim()
         if (cleanQuestion.isEmpty()) {
@@ -79,34 +128,49 @@ class LibrarySearchEngine(
             )
         }
 
+        val maxRagClips = preferences.askContextLimit.value
         val retrieved = buildList {
-            hybridSearch(clips, cleanQuestion, limit = MAX_RAG_CLIPS).forEach { add(it) }
+            hybridSearch(clips, cleanQuestion, limit = maxRagClips).forEach { add(it) }
             if (contextClip != null && none { it.id == contextClip.id }) {
                 add(0, contextClip)
             }
-        }.take(MAX_RAG_CLIPS)
+        }.take(maxRagClips)
 
-        val apiKey = preferences.readKeyForRequest()
-        if (!apiKey.isNullOrBlank() && networkStatus.isOnline() && retrieved.isNotEmpty()) {
-            val geminiReply = chatClient.answerQuestion(
-                question = cleanQuestion,
-                retrievedClips = retrieved,
-                historySummary = historySummary,
-                apiKey = apiKey,
-                model = preferences.modelName.value,
-            )
-            if (geminiReply != null) {
-                val cited = geminiReply.citedClipIds
-                    .mapNotNull { id -> retrieved.firstOrNull { it.id == id } }
-                return AskAnswerResult(
-                    answer = geminiReply.answer,
-                    citedClips = cited,
-                    suggestions = geminiReply.followUpSuggestions,
-                    usedGemini = true,
-                )
+        val apiKey = withContext(ioDispatcher) { preferences.readKeyForRequest() }
+        val failureReason: ChatFailureReason? = when {
+            retrieved.isEmpty() -> null
+            !networkStatus.isOnline() -> ChatFailureReason.NETWORK
+            apiKey.isNullOrBlank() -> ChatFailureReason.AUTH
+            else -> {
+                when (
+                    val res = chatClient.answerQuestion(
+                        question = cleanQuestion,
+                        retrievedClips = retrieved,
+                        historyTurns = historyTurns,
+                        apiKey = apiKey,
+                        model = preferences.modelName.value,
+                        onDelta = onStreamDelta,
+                    )
+                ) {
+                    is ChatClientResult.Success -> {
+                        val cited = res.reply.citedClipIds
+                            .mapNotNull { id -> retrieved.firstOrNull { it.id == id } }
+                        return AskAnswerResult(
+                            answer = res.reply.answer,
+                            citedClips = cited,
+                            suggestions = res.reply.followUpSuggestions,
+                            usedGemini = true,
+                            fallbackReason = null,
+                        )
+                    }
+                    is ChatClientResult.Failure -> res.reason
+                }
             }
         }
 
+        if (failureReason != null) {
+            AppDiagnostics.log("AskFallback", "Using local library fallback: ${failureReason.name}")
+        }
         val (localReply, localSource) = answerFromLibrary(clips, cleanQuestion, contextClip)
         val chips = if (localSource != null && !localSource.sourceUrl.isNullOrBlank() &&
             !cleanQuestion.contains("link", ignoreCase = true)
@@ -120,36 +184,34 @@ class LibrarySearchEngine(
             citedClips = listOfNotNull(localSource),
             suggestions = chips,
             usedGemini = false,
+            fallbackReason = failureReason,
         )
     }
 
+    private suspend fun currentEmbeddingMap(): Map<String, FloatArray> {
+        val indexed = embeddingIndex?.vectors?.value
+        if (indexed != null && indexed.isNotEmpty()) return indexed
+        if (embeddingIndex != null) {
+            val fromDb = repository.listAllEmbeddings()
+            if (fromDb.isNotEmpty()) return fromDb
+        }
+        return if (embeddingIndex == null) repository.listAllEmbeddings() else emptyMap()
+    }
+
+    private suspend fun resolveQueryVector(query: String): FloatArray? {
+        queryEmbedCache.get(query)?.let { return it }
+        if (!networkStatus.isOnline() || queryEmbedCache.isCircuitOpen()) return null
+        val apiKey = withContext(ioDispatcher) { preferences.readKeyForRequest() } ?: return null
+        val vector = embedder.embed(query, apiKey, isQuery = true)
+        if (vector != null) {
+            queryEmbedCache.put(query, vector)
+        } else {
+            queryEmbedCache.recordFailure()
+        }
+        return vector
+    }
+
     companion object {
-        private const val SEMANTIC_THRESHOLD = 0.25f
-        private const val MAX_RAG_CLIPS = 5
+        private const val DEFAULT_SEARCH_LIMIT = 20
     }
-}
-
-/** Reciprocal Rank Fusion keeping exact keyword hits ahead of pure semantic matches. */
-internal fun fuseHybridRanks(
-    exactIds: List<String>,
-    ftsIds: List<String>,
-    semanticIds: List<String>,
-    strongExactIds: Set<String> = emptySet(),
-): List<String> {
-    val scores = LinkedHashMap<String, Double>()
-    val k = 60.0
-
-    exactIds.forEachIndexed { idx, id ->
-        val bonus = if (id in strongExactIds) 0.05 else 0.015
-        scores[id] = (scores[id] ?: 0.0) + (1.0 / (k + idx)) + bonus
-    }
-    ftsIds.forEachIndexed { idx, id ->
-        scores[id] = (scores[id] ?: 0.0) + (0.9 / (k + idx))
-    }
-    semanticIds.forEachIndexed { idx, id ->
-        scores[id] = (scores[id] ?: 0.0) + (0.65 / (k + idx))
-    }
-    return scores.entries
-        .sortedByDescending { it.value }
-        .map { it.key }
 }

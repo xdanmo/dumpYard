@@ -27,6 +27,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import io.github.xdanmo.dumpyard.library.LibraryViewModel
 import io.github.xdanmo.dumpyard.queue.IntakeEnqueueResult
+import io.github.xdanmo.dumpyard.search.SearchState
 import io.github.xdanmo.dumpyard.settings.AppPreferences
 import io.github.xdanmo.dumpyard.ui.ask.AskScreen
 import io.github.xdanmo.dumpyard.ui.home.HomeScreen
@@ -63,7 +64,7 @@ fun DumpYardNavHost(
 ) {
     val navController = rememberNavController()
     val clips by libraryViewModel.clips.collectAsState()
-    val hybridSearchIds by libraryViewModel.hybridSearchIds.collectAsState()
+    val searchState by libraryViewModel.searchState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val reducedMotion = LocalReducedMotion.current
@@ -90,6 +91,21 @@ fun DumpYardNavHost(
                 pendingFailedFilter = true
             }
             onConsumedExternalFailedFilter()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        libraryViewModel.similarClipEvents.collect { (matchedId, matchedTitle) ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val res = snackbarHostState.showSnackbar(
+                message = "Looks similar to \"$matchedTitle\"",
+                actionLabel = "Open",
+                duration = SnackbarDuration.Short,
+            )
+            if (res == SnackbarResult.ActionPerformed && preferences.hasKey.value) {
+                navController.popBackStack(Routes.HOME, inclusive = false)
+                pendingOpenClipId = matchedId
+            }
         }
     }
 
@@ -164,8 +180,9 @@ fun DumpYardNavHost(
                 onConsumedOpenClip = { pendingOpenClipId = null },
                 pendingOpenFailedFilter = pendingFailedFilter,
                 onConsumedFailedFilter = { pendingFailedFilter = false },
-                hybridSearchIds = hybridSearchIds,
+                searchState = searchState,
                 onSearchQueryChanged = libraryViewModel::updateHybridSearch,
+                findSimilarClips = libraryViewModel::findSimilarClips,
                 onOpenSettings = {
                     navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
                 },
@@ -236,6 +253,7 @@ fun DumpYardNavHost(
                 } else {
                     null
                 },
+                findSimilarClips = libraryViewModel::findSimilarClips,
                 onRetryClip = libraryViewModel::retryClip,
                 onReanalyzeClip = libraryViewModel::reanalyzeClip,
                 onSaveClipEdits = libraryViewModel::saveClipEdits,

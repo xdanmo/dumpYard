@@ -181,6 +181,8 @@ class ClipRepository(
 
     suspend fun countClips(): Int = dao.countAll()
 
+    fun observeEmbeddingRows(): Flow<List<EmbeddingRow>> = dao.observeEmbeddingRows()
+
     suspend fun listExportableEntities(): List<ClipEntity> = dao.listAll()
 
     suspend fun finalizeBackupEmbeddings(pendingSentinel: String, compatible: Boolean, model: String) {

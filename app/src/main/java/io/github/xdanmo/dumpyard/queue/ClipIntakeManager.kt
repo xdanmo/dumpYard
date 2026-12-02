@@ -18,9 +18,14 @@ import io.github.xdanmo.dumpyard.intake.classifyClipLink
 import io.github.xdanmo.dumpyard.intake.extractShareUrl
 import io.github.xdanmo.dumpyard.library.ClipLinkStatus
 import io.github.xdanmo.dumpyard.library.SavedClip
+import io.github.xdanmo.dumpyard.search.SearchThresholds
+import io.github.xdanmo.dumpyard.search.rankSimilarVectors
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.settings.AppPreferences
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -55,6 +60,8 @@ class ClipIntakeManager(
 ) {
     private val updateMutex = Mutex()
     private val processMutex = Mutex()
+    private val _similarClipEvents = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
+    val similarClipEvents: SharedFlow<Pair<String, String>> = _similarClipEvents.asSharedFlow()
 
     @Volatile
     private var lastAutoUpdateAttemptMs: Long = -1L
@@ -294,7 +301,21 @@ class ClipIntakeManager(
                 )
                 val vector = embedder.embed(doc, apiKey, isQuery = false)
                 repository.saveAnalysisResult(clipId, result.analysis, vector)
-                if (vector == null) {
+                if (vector != null) {
+                    val similarId = rankSimilarVectors(
+                        targetVector = vector,
+                        vectors = repository.listAllEmbeddings(),
+                        excludeId = clipId,
+                        minSimilarity = SearchThresholds.NEAR_DUPLICATE_NOTIFY_THRESHOLD,
+                        limit = 1,
+                    ).firstOrNull()
+                    if (similarId != null) {
+                        val similarTitle = repository.findEntityById(similarId)?.title
+                        if (!similarTitle.isNullOrBlank()) {
+                            _similarClipEvents.tryEmit(similarId to similarTitle)
+                        }
+                    }
+                } else {
                     workScheduler.enqueueEmbeddingBackfill()
                 }
                 AppDiagnostics.log("Analyze", "Completed $clipId (embedded=${vector != null})")
