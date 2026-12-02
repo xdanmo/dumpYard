@@ -8,6 +8,7 @@ import com.example.dumpyard.queue.ClipIntakeManager
 import com.example.dumpyard.queue.IntakeEnqueueResult
 import com.example.dumpyard.search.AskAnswerResult
 import com.example.dumpyard.search.LibrarySearchEngine
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +27,7 @@ class LibraryViewModel(
 
     private val _hybridSearchIds = MutableStateFlow<List<String>?>(null)
     val hybridSearchIds: StateFlow<List<String>?> = _hybridSearchIds.asStateFlow()
+    private var searchJob: Job? = null
 
     val hasRagEngine: Boolean
         get() = searchEngine != null
@@ -33,12 +35,13 @@ class LibraryViewModel(
     suspend fun addClipLink(rawUrl: String): IntakeEnqueueResult = intakeManager.intakeLink(rawUrl)
 
     fun updateHybridSearch(query: String) {
+        searchJob?.cancel()
         val clean = query.trim()
         if (clean.isEmpty() || searchEngine == null) {
             _hybridSearchIds.value = null
             return
         }
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             val matches = searchEngine.hybridSearch(clips.value, clean)
             _hybridSearchIds.value = matches.map { it.id }
         }

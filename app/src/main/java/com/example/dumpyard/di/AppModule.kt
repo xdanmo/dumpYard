@@ -31,14 +31,7 @@ val appModule = module {
     single { KeyVault(androidContext()) }
     single { AppPreferences(androidContext(), get()) }
     single { GeminiKeyTester() }
-    single<VideoAnalyzer> {
-        val ctx = androidContext()
-        GeminiVideoAnalyzer {
-            runCatching {
-                ctx.assets.open("gemini_prompt.txt").bufferedReader().use { it.readText() }
-            }.getOrDefault(GeminiVideoAnalyzer.DEFAULT_PROMPT_INSTRUCTIONS)
-        }
-    }
+    single<VideoAnalyzer> { GeminiVideoAnalyzer() }
     single<TextEmbedder> { GeminiEmbedder() }
     single<LibraryChatClient> { GeminiChatClient() }
     single { DumpYardDatabase.create(androidContext()) }

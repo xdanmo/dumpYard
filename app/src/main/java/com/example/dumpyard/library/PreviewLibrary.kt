@@ -28,7 +28,6 @@ data class SavedClip(
     val isSample: Boolean = true,
     val sourceUrl: String? = null,
     val createdAtMs: Long = 0L,
-    val hasEmbedding: Boolean = false,
 )
 
 sealed interface ClipLinkStatus {

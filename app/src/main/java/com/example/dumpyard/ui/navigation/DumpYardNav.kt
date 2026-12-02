@@ -72,7 +72,10 @@ fun DumpYardNavHost(
 
     LaunchedEffect(externalOpenClipId) {
         if (externalOpenClipId != null) {
-            pendingOpenClipId = externalOpenClipId
+            if (preferences.hasKey.value) {
+                navController.popBackStack(Routes.HOME, inclusive = false)
+                pendingOpenClipId = externalOpenClipId
+            }
             onConsumedExternalClip()
         }
     }

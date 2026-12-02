@@ -52,6 +52,8 @@ class PreviewLibraryTest {
         val profile = parseClipLink("https://www.instagram.com/nasa/") as ClipLinkStatus.Unsupported
         assertTrue(profile.reason.contains("profiles", ignoreCase = true))
 
+        assertTrue(parseClipLink("https://www.instagram.com/reels/audio/123456789/") is ClipLinkStatus.Unsupported)
+
         val playlist = parseClipLink("https://www.youtube.com/playlist?list=PL12345") as ClipLinkStatus.Unsupported
         assertTrue(playlist.reason.contains("playlists", ignoreCase = true))
     }

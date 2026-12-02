@@ -14,6 +14,7 @@ private val IG_REEL_REGEX = Regex(
     RegexOption.IGNORE_CASE,
 )
 private val IG_SHARE_TOKEN_REGEX = Regex("""^/share/([A-Za-z0-9_-]{4,})/?$""", RegexOption.IGNORE_CASE)
+private val IG_RESERVED_REEL_SEGMENTS = setOf("audio", "effects", "templates")
 private val IG_POST_REGEX = Regex("""^/p/([A-Za-z0-9_-]+)(?:/.*)?$""", RegexOption.IGNORE_CASE)
 private val IG_STORY_REGEX = Regex("""^/stories/.*$""", RegexOption.IGNORE_CASE)
 private val YT_SHORTS_OR_LIVE_REGEX = Regex("""^/(shorts|live)/([A-Za-z0-9_-]{6,})(?:/.*)?$""", RegexOption.IGNORE_CASE)
@@ -70,13 +71,15 @@ private fun classifyInstagram(path: String): ClipLinkStatus {
     }
     IG_REEL_REGEX.matchEntire(path)?.let { match ->
         val id = match.groupValues[1]
-        return ClipLinkStatus.Ready(
-            platform = ClipPlatform.INSTAGRAM,
-            kind = ClipKind.Reel,
-            videoId = id,
-            canonicalId = "instagram:$id",
-            normalizedUrl = "https://www.instagram.com/reel/$id/",
-        )
+        if (id.lowercase() !in IG_RESERVED_REEL_SEGMENTS) {
+            return ClipLinkStatus.Ready(
+                platform = ClipPlatform.INSTAGRAM,
+                kind = ClipKind.Reel,
+                videoId = id,
+                canonicalId = "instagram:$id",
+                normalizedUrl = "https://www.instagram.com/reel/$id/",
+            )
+        }
     }
     IG_SHARE_TOKEN_REGEX.matchEntire(path)?.let { match ->
         val token = match.groupValues[1]

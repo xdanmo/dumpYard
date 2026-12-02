@@ -26,11 +26,8 @@ enum class AppIconKind {
     ExternalLink,
     Eye,
     EyeOff,
-    Star,
-    StarFilled,
     Edit,
     Refresh,
-    Check,
 }
 
 /** Crisp 18dp 1.5dp-stroke icon set aligned to a 24x24 viewBox. */
@@ -162,26 +159,6 @@ fun AppIcon(
                     drawLine(color = tint, start = pt(4f, 20f), end = pt(20f, 4f), strokeWidth = stroke, cap = StrokeCap.Round)
                 }
             }
-            AppIconKind.Star, AppIconKind.StarFilled -> {
-                val star = Path().apply {
-                    moveTo(12f * s, 3f * s)
-                    lineTo(14.9f * s, 8.8f * s)
-                    lineTo(21.2f * s, 9.7f * s)
-                    lineTo(16.6f * s, 14.2f * s)
-                    lineTo(17.7f * s, 20.5f * s)
-                    lineTo(12f * s, 17.5f * s)
-                    lineTo(6.3f * s, 20.5f * s)
-                    lineTo(7.4f * s, 14.2f * s)
-                    lineTo(2.8f * s, 9.7f * s)
-                    lineTo(9.1f * s, 8.8f * s)
-                    close()
-                }
-                if (kind == AppIconKind.StarFilled) {
-                    drawPath(path = star, color = tint)
-                } else {
-                    drawPath(path = star, color = tint, style = Stroke(width = stroke, join = StrokeJoin.Round))
-                }
-            }
             AppIconKind.Edit -> {
                 val body = Path().apply {
                     moveTo(4f * s, 20f * s)
@@ -209,14 +186,6 @@ fun AppIcon(
                     lineTo(15.5f * s, 9.5f * s)
                 }
                 drawPath(path = head, color = tint, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-            AppIconKind.Check -> {
-                val tick = Path().apply {
-                    moveTo(5f * s, 12.5f * s)
-                    lineTo(10f * s, 17.5f * s)
-                    lineTo(19f * s, 7f * s)
-                }
-                drawPath(path = tick, color = tint, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
     }

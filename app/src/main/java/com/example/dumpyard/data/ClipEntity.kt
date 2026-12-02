@@ -71,7 +71,80 @@ data class ClipFtsEntity(
     val searchDocument: String,
 )
 
-fun ClipEntity.toSavedClip(): SavedClip {
+/** Lightweight Room projection omitting large embedding vectors and search index text. */
+data class ClipListRow(
+    val id: String,
+    val canonicalId: String,
+    val platform: String,
+    val kind: String,
+    val normalizedUrl: String,
+    val intakeStatus: String,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+    val title: String,
+    val summary: String? = null,
+    val tagsJson: String = "[]",
+    val mentionsJson: String = "[]",
+    val errorKind: String? = null,
+    val errorMessage: String? = null,
+    val retryActionLabel: String? = null,
+    val sampleDateLabel: String? = null,
+    val isSample: Boolean = false,
+)
+
+fun ClipListRow.toSavedClip(): SavedClip = mapToSavedClip(
+    id = id,
+    canonicalId = canonicalId,
+    kind = kind,
+    normalizedUrl = normalizedUrl,
+    intakeStatus = intakeStatus,
+    createdAtMs = createdAtMs,
+    title = title,
+    summary = summary,
+    tagsJson = tagsJson,
+    mentionsJson = mentionsJson,
+    errorKind = errorKind,
+    errorMessage = errorMessage,
+    retryActionLabel = retryActionLabel,
+    sampleDateLabel = sampleDateLabel,
+    isSample = isSample,
+)
+
+fun ClipEntity.toSavedClip(): SavedClip = mapToSavedClip(
+    id = id,
+    canonicalId = canonicalId,
+    kind = kind,
+    normalizedUrl = normalizedUrl,
+    intakeStatus = intakeStatus,
+    createdAtMs = createdAtMs,
+    title = title,
+    summary = summary,
+    tagsJson = tagsJson,
+    mentionsJson = mentionsJson,
+    errorKind = errorKind,
+    errorMessage = errorMessage,
+    retryActionLabel = retryActionLabel,
+    sampleDateLabel = sampleDateLabel,
+    isSample = isSample,
+)
+
+private fun mapToSavedClip(
+    id: String,
+    canonicalId: String,
+    kind: String,
+    normalizedUrl: String,
+    intakeStatus: String,
+    createdAtMs: Long,
+    title: String,
+    summary: String?,
+    tagsJson: String,
+    mentionsJson: String,
+    errorKind: String?,
+    errorMessage: String?,
+    retryActionLabel: String?,
+    sampleDateLabel: String?,
+    isSample: Boolean,
+): SavedClip {
     val parsedKind = runCatching { ClipKind.valueOf(kind) }.getOrDefault(ClipKind.Reel)
     val parsedStatus = runCatching { ClipIntakeStatus.valueOf(intakeStatus) }.getOrDefault(ClipIntakeStatus.QUEUED)
     val parsedErrorKind = errorKind?.let { name -> DownloadErrorKind.entries.firstOrNull { it.name == name } }
@@ -100,7 +173,6 @@ fun ClipEntity.toSavedClip(): SavedClip {
         isSample = isSample,
         sourceUrl = normalizedUrl.ifBlank { null },
         createdAtMs = createdAtMs,
-        hasEmbedding = !embeddingText.isNullOrBlank(),
     )
 }
 

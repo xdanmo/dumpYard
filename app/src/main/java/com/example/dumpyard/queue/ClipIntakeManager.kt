@@ -49,6 +49,9 @@ class ClipIntakeManager(
     private val updateMutex = Mutex()
     private val processMutex = Mutex()
 
+    @Volatile
+    private var lastAutoUpdateAttemptMs: Long = -1L
+
     suspend fun intakeLink(rawInput: String, allowShareExtract: Boolean = false): IntakeEnqueueResult {
         val candidate = if (allowShareExtract) extractShareUrl(rawInput) else rawInput.trim()
         val parsed = classifyClipLink(candidate)
@@ -176,7 +179,7 @@ class ClipIntakeManager(
         return pendingIds.size
     }
 
-    suspend fun hasActiveQueuedJobs(): Boolean = repository.findPendingRecoveryIds().isNotEmpty()
+    suspend fun hasActiveQueuedJobs(): Boolean = repository.findPendingRecoveryIds(includeQuota = true).isNotEmpty()
 
     suspend fun reembedClip(clipId: String) {
         val entity = repository.findEntityById(clipId) ?: return
@@ -213,7 +216,7 @@ class ClipIntakeManager(
                 status = ClipIntakeStatus.FAILED,
                 errorKind = DownloadErrorKind.GEMINI_AUTH,
                 errorMessage = "Add your Gemini API key in Settings before analyzing videos.",
-                retryActionLabel = "Settings",
+                retryActionLabel = "Retry now",
             )
             return false
         }
@@ -335,8 +338,10 @@ class ClipIntakeManager(
         return version
     }
 
-    fun clearTempMediaCache() {
-        runCatching { downloader.clearTempCache() }
+    suspend fun clearTempMediaCache() {
+        processMutex.withLock {
+            runCatching { downloader.clearTempCache() }
+        }
     }
 
     suspend fun checkWeeklyUpdateIfDue(): DownloaderUpdateResult? {
@@ -357,6 +362,7 @@ class ClipIntakeManager(
                 AppDiagnostics.log("Downloader", "Updated yt-dlp to ${result.version}")
             }
             is DownloaderUpdateResult.AlreadyUpToDate -> {
+                preferences.consecutiveDownloadFailures = 0
                 preferences.recordDownloaderStatus(result.version, now)
             }
             is DownloaderUpdateResult.Failed -> {
@@ -374,11 +380,11 @@ class ClipIntakeManager(
         } catch (firstErr: Throwable) {
             val lastCheck = preferences.lastYtdlpUpdateCheckMs.value
             val weeklyStale = lastCheck > 0L && (clockMs() - lastCheck) >= AppPreferences.WEEKLY_UPDATE_INTERVAL_MS
-            val shouldTryAutoUpdate = networkStatus.isOnline() && (
-                preferences.consecutiveDownloadFailures + 1 >= AppPreferences.AUTO_UPDATE_FAILURE_THRESHOLD ||
-                    weeklyStale
-                )
+            val canAttemptUpdate = lastAutoUpdateAttemptMs < 0L || (clockMs() - lastAutoUpdateAttemptMs) >= 3_600_000L
+            val hitFailureThreshold = (preferences.consecutiveDownloadFailures + 1) % AppPreferences.AUTO_UPDATE_FAILURE_THRESHOLD == 0
+            val shouldTryAutoUpdate = networkStatus.isOnline() && canAttemptUpdate && (hitFailureThreshold || weeklyStale)
             if (shouldTryAutoUpdate) {
+                lastAutoUpdateAttemptMs = clockMs()
                 val updated = updateDownloader() is DownloaderUpdateResult.Updated
                 if (updated) {
                     return try {

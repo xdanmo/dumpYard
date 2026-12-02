@@ -110,9 +110,7 @@ fun SettingsScreen(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
         if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.let { stream ->
-                viewModel.exportBackup(stream)
-            }
+            viewModel.exportBackup { context.contentResolver.openOutputStream(uri) }
         }
     }
 
@@ -120,14 +118,12 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            context.contentResolver.openInputStream(uri)?.let { stream ->
-                viewModel.importBackup(stream)
-            }
+            viewModel.importBackup { context.contentResolver.openInputStream(uri) }
         }
     }
 
     LaunchedEffect(Unit) {
-        viewModel.refreshDownloaderVersion()
+        if (ytdlpVersion == null) viewModel.refreshDownloaderVersion()
         viewModel.refreshTags()
         viewModel.refreshDiagnostics()
     }

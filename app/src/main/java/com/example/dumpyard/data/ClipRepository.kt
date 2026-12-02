@@ -20,9 +20,9 @@ class ClipRepository(
     private val dao: ClipDao,
     private val preferences: AppPreferences,
 ) {
-    val clipsFlow: Flow<List<SavedClip>> = dao.observeAll()
+    val clipsFlow: Flow<List<SavedClip>> = dao.observeListRows()
         .onStart { ensurePreviewSamplesSeeded() }
-        .map { rows -> rows.map(ClipEntity::toSavedClip) }
+        .map { rows -> rows.map(ClipListRow::toSavedClip) }
 
     suspend fun ensurePreviewSamplesSeeded() {
         if (preferences.samplesSeeded) return
@@ -45,7 +45,19 @@ class ClipRepository(
         preferences.markSamplesSeeded()
     }
 
-    suspend fun listAllClips(): List<SavedClip> = dao.listAll().map(ClipEntity::toSavedClip)
+    suspend fun listAllClips(): List<SavedClip> = dao.listListRows().map(ClipListRow::toSavedClip)
+
+    suspend fun listAllTagCounts(): List<Pair<String, Int>> =
+        dao.listAllTagsJson()
+            .asSequence()
+            .flatMap { decodeStringList(it).asSequence() }
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
 
     suspend fun findByCanonicalId(canonicalId: String): SavedClip? =
         dao.findByCanonicalId(canonicalId)?.toSavedClip()
@@ -56,22 +68,19 @@ class ClipRepository(
         dao.insert(entity.copy(searchDocument = entity.buildSearchDocument())) != -1L
 
     suspend fun restoreClip(clip: SavedClip) {
-        if (dao.findByCanonicalId(clip.canonicalId) == null) {
-            val base = clip.toEntity().copy(
-                createdAtMs = if (clip.createdAtMs > 0L) clip.createdAtMs else System.currentTimeMillis(),
-                updatedAtMs = System.currentTimeMillis(),
-            )
-            dao.insert(base.copy(searchDocument = base.buildSearchDocument()))
-        }
+        val base = clip.toEntity().copy(
+            createdAtMs = if (clip.createdAtMs > 0L) clip.createdAtMs else System.currentTimeMillis(),
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        dao.restoreIfAbsent(base.copy(searchDocument = base.buildSearchDocument()))
     }
 
     suspend fun removeClip(clip: SavedClip): Boolean = dao.deleteById(clip.id) > 0
 
     suspend fun topExistingTags(limit: Int = 50): List<String> =
-        dao.listAll()
+        dao.listNonSampleTagsJson()
             .asSequence()
-            .filterNot { it.isSample }
-            .flatMap { decodeStringList(it.tagsJson).asSequence() }
+            .flatMap { decodeStringList(it).asSequence() }
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
             .groupingBy { it }
@@ -82,7 +91,7 @@ class ClipRepository(
             .map { it.key }
 
     suspend fun listAllEmbeddings(): Map<String, FloatArray> =
-        dao.listAll().mapNotNull { row ->
+        dao.listEmbeddingRows().mapNotNull { row ->
             decodeEmbedding(row.embeddingText)?.let { row.id to it }
         }.toMap()
 
@@ -96,19 +105,19 @@ class ClipRepository(
         return runCatching { dao.searchFtsIds(ftsQuery) }.getOrDefault(emptyList())
     }
 
-    suspend fun findPendingRecoveryIds(): List<String> {
-        val active = listOf(
-            ClipIntakeStatus.QUEUED.name,
-            ClipIntakeStatus.DOWNLOADING.name,
-            ClipIntakeStatus.ANALYZING.name,
-            ClipIntakeStatus.INDEXING.name,
-        )
-        return dao.findByStatuses(active).filterNot { it.isSample }.map { it.id }
+    suspend fun findPendingRecoveryIds(includeQuota: Boolean = false): List<String> {
+        val active = buildList {
+            add(ClipIntakeStatus.QUEUED.name)
+            add(ClipIntakeStatus.DOWNLOADING.name)
+            add(ClipIntakeStatus.ANALYZING.name)
+            add(ClipIntakeStatus.INDEXING.name)
+            if (includeQuota) add(ClipIntakeStatus.WAITING_QUOTA.name)
+        }
+        return dao.findNonSampleIdsByStatuses(active)
     }
 
     suspend fun findRetryableFailedIds(): List<String> =
-        dao.findByStatuses(listOf(ClipIntakeStatus.FAILED.name, ClipIntakeStatus.WAITING_QUOTA.name))
-            .map { it.id }
+        dao.findIdsByStatuses(listOf(ClipIntakeStatus.FAILED.name, ClipIntakeStatus.WAITING_QUOTA.name))
 
     suspend fun markStatus(
         id: String,
@@ -117,15 +126,16 @@ class ClipRepository(
         errorMessage: String? = null,
         retryActionLabel: String? = null,
     ) {
-        val existing = dao.findById(id) ?: return
-        val updated = existing.copy(
-            intakeStatus = status.name,
-            updatedAtMs = System.currentTimeMillis(),
-            errorKind = errorKind?.name,
-            errorMessage = errorMessage,
-            retryActionLabel = retryActionLabel,
-        )
-        dao.upsert(updated.copy(searchDocument = updated.buildSearchDocument()))
+        dao.updateById(id) { existing ->
+            val updated = existing.copy(
+                intakeStatus = status.name,
+                updatedAtMs = System.currentTimeMillis(),
+                errorKind = errorKind?.name,
+                errorMessage = errorMessage,
+                retryActionLabel = retryActionLabel,
+            )
+            updated.copy(searchDocument = updated.buildSearchDocument())
+        }
     }
 
     suspend fun saveAnalysisResult(
@@ -133,46 +143,46 @@ class ClipRepository(
         analysis: GeminiVideoAnalysis,
         embedding: FloatArray? = null,
     ) {
-        val existing = dao.findById(id) ?: return
-        val updated = existing.copy(
-            title = analysis.title.ifBlank { existing.title },
-            summary = analysis.summary,
-            mentionsJson = encodeStringList(analysis.mentions),
-            tagsJson = encodeStringList(analysis.tags),
-            intakeStatus = ClipIntakeStatus.READY.name,
-            updatedAtMs = System.currentTimeMillis(),
-            errorKind = null,
-            errorMessage = null,
-            retryActionLabel = null,
-            embeddingText = embedding?.let(::encodeEmbedding) ?: existing.embeddingText,
-        )
-        dao.upsert(updated.copy(searchDocument = updated.buildSearchDocument()))
+        dao.updateById(id) { existing ->
+            val updated = existing.copy(
+                title = analysis.title.ifBlank { existing.title },
+                summary = analysis.summary,
+                mentionsJson = encodeStringList(analysis.mentions),
+                tagsJson = encodeStringList(analysis.tags),
+                intakeStatus = ClipIntakeStatus.READY.name,
+                updatedAtMs = System.currentTimeMillis(),
+                errorKind = null,
+                errorMessage = null,
+                retryActionLabel = null,
+                embeddingText = embedding?.let(::encodeEmbedding) ?: existing.embeddingText,
+            )
+            updated.copy(searchDocument = updated.buildSearchDocument())
+        }
     }
 
     suspend fun updateEmbedding(id: String, embedding: FloatArray) {
-        val existing = dao.findById(id) ?: return
-        dao.upsert(
+        dao.updateById(id) { existing ->
             existing.copy(
                 embeddingText = encodeEmbedding(embedding),
                 updatedAtMs = System.currentTimeMillis(),
-            ),
-        )
+            )
+        }
     }
 
     suspend fun updateClipDetails(id: String, draft: ClipEditDraft): ClipEntity? {
-        val existing = dao.findById(id) ?: return null
         val cleanTags = draft.tags.map { it.trim().lowercase().trimStart('#') }.filter { it.isNotEmpty() }.distinct()
-        val updated = existing.copy(
-            title = draft.title.trim().ifEmpty { existing.title },
-            summary = draft.summary.trim().ifEmpty { null },
-            mentionsJson = encodeStringList(draft.mentions.map { it.trim() }.filter { it.isNotEmpty() }.distinct()),
-            tagsJson = encodeStringList(cleanTags),
-            updatedAtMs = System.currentTimeMillis(),
-            embeddingText = null,
-        )
-        val withDoc = updated.copy(searchDocument = updated.buildSearchDocument())
-        dao.upsert(withDoc)
-        return withDoc
+        val cleanMentions = draft.mentions.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return dao.updateById(id) { existing ->
+            val updated = existing.copy(
+                title = draft.title.trim().ifEmpty { existing.title },
+                summary = draft.summary.trim().ifEmpty { null },
+                mentionsJson = encodeStringList(cleanMentions),
+                tagsJson = encodeStringList(cleanTags),
+                updatedAtMs = System.currentTimeMillis(),
+                embeddingText = null,
+            )
+            updated.copy(searchDocument = updated.buildSearchDocument())
+        }
     }
 
     suspend fun mergeTagAcrossClips(sourceTag: String, targetTag: String): Int =
@@ -205,19 +215,18 @@ class ClipRepository(
     private suspend fun transformTagAcrossClips(targetTag: String, replacement: String?): Int {
         val cleanTarget = targetTag.trim().lowercase().trimStart('#')
         if (cleanTarget.isEmpty()) return 0
-        var changed = 0
         val now = System.currentTimeMillis()
-        dao.listAll().forEach { row ->
+        return dao.updateMatching { row ->
             val tags = decodeStringList(row.tagsJson)
-            if (tags.any { it.equals(cleanTarget, ignoreCase = true) }) {
+            if (tags.none { it.equals(cleanTarget, ignoreCase = true) }) {
+                null
+            } else {
                 val updatedTags = tags.flatMap { tag ->
                     if (tag.equals(cleanTarget, ignoreCase = true)) listOfNotNull(replacement) else listOf(tag)
                 }.map { it.lowercase() }.distinct()
                 val next = row.copy(tagsJson = encodeStringList(updatedTags), updatedAtMs = now, embeddingText = null)
-                dao.upsert(next.copy(searchDocument = next.buildSearchDocument()))
-                changed += 1
+                next.copy(searchDocument = next.buildSearchDocument())
             }
         }
-        return changed
     }
 }

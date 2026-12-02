@@ -386,7 +386,6 @@ class GeminiVideoAnalyzer internal constructor(
             - Analyze both audio and visuals.
             - Never invent or assume information.
             - If a URL is not explicitly visible or spoken, use "not mentioned".
-            - Record instructions like "link in bio" as action items only if the schema supports them; never fabricate links.
             - Prioritize clearly readable on-screen spelling over conflicting audio.
             - Return ONLY valid JSON matching the schema. No additional text.
 

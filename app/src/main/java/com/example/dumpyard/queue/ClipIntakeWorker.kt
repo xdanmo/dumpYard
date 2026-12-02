@@ -58,20 +58,29 @@ class WorkManagerScheduler(
             .setInputData(workDataOf(ClipIntakeWorker.KEY_CLIP_ID to clipId))
             .setConstraints(constraints)
             .addTag(WORK_TAG)
+        val wm = WorkManager.getInstance(context.applicationContext)
         if (delayMinutes > 0L) {
             builder.setInitialDelay(delayMinutes, TimeUnit.MINUTES)
-        }
-        WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(
+            // Distinct work name prevents self-cancelling the running worker on 429/503 retries.
+            wm.enqueueUniqueWork(
+                quotaRetryWorkName(clipId),
+                ExistingWorkPolicy.REPLACE,
+                builder.build(),
+            )
+        } else {
+            wm.cancelUniqueWork(quotaRetryWorkName(clipId))
+            wm.enqueueUniqueWork(
                 uniqueWorkName(clipId),
                 ExistingWorkPolicy.REPLACE,
                 builder.build(),
             )
+        }
     }
 
     companion object {
         const val WORK_TAG = "dumpyard_clip_intake"
         fun uniqueWorkName(clipId: String): String = "clip_intake_$clipId"
+        fun quotaRetryWorkName(clipId: String): String = "clip_quota_retry_$clipId"
     }
 }
 

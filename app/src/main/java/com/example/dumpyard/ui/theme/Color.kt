@@ -14,10 +14,7 @@ val TextSecondary = Color(0xFFB5B0A6)
 val TextMuted = Color(0xFF948F85)      // >= 5.3:1 contrast on BgRaised & >= 6.0:1 on BgPage
 
 val Accent = Color(0xFFF2D649)
-val AccentPressed = Color(0xFFD9BE39)
-val AccentMuted = Color(0x26F2D649)
 val OnAccent = Color(0xFF000000)
-val HighlightMark = Color(0x66F2D649)
 
 val Positive = Color(0xFF4CC38A)
 val Negative = Color(0xFFE55358)

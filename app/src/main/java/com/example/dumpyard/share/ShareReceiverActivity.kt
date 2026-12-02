@@ -8,12 +8,14 @@ import androidx.lifecycle.lifecycleScope
 import com.example.dumpyard.MainActivity
 import com.example.dumpyard.queue.ClipIntakeManager
 import com.example.dumpyard.queue.IntakeEnqueueResult
+import com.example.dumpyard.settings.AppPreferences
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 
 /** Receives links shared from Instagram, YouTube, or browsers, queues safely, and returns cleanly. */
 class ShareReceiverActivity : ComponentActivity() {
     private val intakeManager: ClipIntakeManager by inject()
+    private val preferences: AppPreferences by inject()
     private var activeShares = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,19 +49,27 @@ class ShareReceiverActivity : ComponentActivity() {
                         Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
                     }
                     is IntakeEnqueueResult.Duplicate -> {
-                        Toast.makeText(
-                            applicationContext,
-                            "Already saved — opening clip",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        startActivity(
-                            Intent(this@ShareReceiverActivity, MainActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                    Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                putExtra(MainActivity.EXTRA_OPEN_CLIP_ID, result.existingClip.id)
-                            },
-                        )
+                        if (preferences.hasKey.value) {
+                            Toast.makeText(
+                                applicationContext,
+                                "Already saved — opening clip",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            startActivity(
+                                Intent(this@ShareReceiverActivity, MainActivity::class.java).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                    putExtra(MainActivity.EXTRA_OPEN_CLIP_ID, result.existingClip.id)
+                                },
+                            )
+                        } else {
+                            Toast.makeText(
+                                applicationContext,
+                                "Already saved — finish setup to view",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     }
                     is IntakeEnqueueResult.Invalid -> {
                         Toast.makeText(applicationContext, result.reason, Toast.LENGTH_LONG).show()

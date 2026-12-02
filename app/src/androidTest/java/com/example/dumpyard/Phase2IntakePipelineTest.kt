@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -414,5 +417,99 @@ class Phase2IntakePipelineTest {
         val dupImport = backupManager.importFromZip(ByteArrayInputStream(zipBytes))
         assertEquals(0, dupImport.importedCount)
         assertEquals(2, dupImport.skippedCount)
+    }
+
+    @Test
+    fun migration3To4RebuildsFtsAndStartupRecoversInterruptedAndQuotaJobs(): Unit = runBlocking {
+        // Verify SQLite migration v3 -> v4 preserves rows and enables clips_fts search.
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(null)
+                .callback(
+                    object : SupportSQLiteOpenHelper.Callback(3) {
+                        override fun onCreate(db: SupportSQLiteDatabase) {
+                            db.execSQL(
+                                "CREATE TABLE `clips` (`id` TEXT NOT NULL, `canonicalId` TEXT NOT NULL, `platform` TEXT NOT NULL, `kind` TEXT NOT NULL, `normalizedUrl` TEXT NOT NULL, `intakeStatus` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, `title` TEXT NOT NULL, `summary` TEXT, `tagsJson` TEXT NOT NULL, `mentionsJson` TEXT NOT NULL, `errorKind` TEXT, `errorMessage` TEXT, `retryActionLabel` TEXT, `sampleDateLabel` TEXT, `isSample` INTEGER NOT NULL, `embeddingText` TEXT, PRIMARY KEY(`id`))",
+                            )
+                            db.execSQL("CREATE VIRTUAL TABLE `clips_fts` USING FTS4(`title` TEXT NOT NULL, `summary` TEXT)")
+                            db.execSQL(
+                                "INSERT INTO `clips` VALUES ('youtube:Mig1','youtube:Mig1','YOUTUBE','Short','https://www.youtube.com/shorts/Mig1','READY',100,100,'Raycast Quick AI','Clipboard workflow','[\"ai\"]','[]',NULL,NULL,NULL,NULL,0,NULL)",
+                            )
+                        }
+
+                        override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+                    },
+                )
+                .build(),
+        )
+        helper.use {
+            val sdb = it.writableDatabase
+            DumpYardDatabase.MIGRATION_3_4.migrate(sdb)
+            sdb.query("SELECT clips.id FROM clips JOIN clips_fts ON clips.rowid = clips_fts.docid WHERE clips_fts MATCH 'Rayca*'").use { cursor ->
+                assertTrue("MIGRATION_3_4 should index migrated rows into clips_fts", cursor.moveToFirst())
+                assertEquals("youtube:Mig1", cursor.getString(0))
+            }
+        }
+
+        // Verify resumePendingJobs, 429 delayed quota retry, and AlreadyUpToDate resetting failure counter.
+        val onlineNet = object : NetworkStatusProvider {
+            override fun isOnline(): Boolean = true
+            override fun isUnmetered(): Boolean = true
+        }
+        var updateCalls = 0
+        val downloader = object : MediaDownloader {
+            override suspend fun currentVersion(): String = "2026.02.01"
+            override suspend fun updateBinary(): DownloaderUpdateResult {
+                updateCalls += 1
+                return DownloaderUpdateResult.AlreadyUpToDate("2026.02.01")
+            }
+            override suspend fun downloadTempMp4(url: String, canonicalId: String, cookiesContent: String?) =
+                throw RuntimeException("HTTP Error 429: Too Many Requests")
+            override fun clearTempCache() {}
+        }
+        val quotaAnalyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(youtubeUrl: String, apiKey: String, model: String, existingTags: List<String>) =
+                VideoAnalysisResult.Failure(DownloadErrorKind.GEMINI_QUOTA, "Quota exhausted", "Retry later")
+            override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>) =
+                VideoAnalysisResult.Failure(DownloadErrorKind.GEMINI_QUOTA, "Quota exhausted", "Retry later")
+        }
+        val scheduledImmediate = mutableListOf<String>()
+        val scheduledDelayed = mutableListOf<Pair<String, Long>>()
+        val scheduler = object : WorkScheduler {
+            override fun enqueueIntake(clipId: String, wifiOnly: Boolean) {
+                scheduledImmediate += clipId
+            }
+
+            override fun enqueueDelayedRetry(clipId: String, wifiOnly: Boolean, delayMinutes: Long) {
+                scheduledDelayed += clipId to delayMinutes
+            }
+        }
+        val manager = ClipIntakeManager(repository, downloader, quotaAnalyzer, preferences, onlineNet, scheduler)
+
+        val q = manager.intakeLink("https://youtu.be/QuotaClip1") as IntakeEnqueueResult.Queued
+        repository.markStatus(q.clip.id, ClipIntakeStatus.ANALYZING)
+        scheduledImmediate.clear()
+        assertEquals(1, manager.resumePendingJobs())
+        assertEquals(listOf("youtube:QuotaClip1"), scheduledImmediate)
+        assertEquals(ClipIntakeStatus.QUEUED, repository.findByCanonicalId("youtube:QuotaClip1")!!.intakeStatus)
+
+        assertFalse(manager.processClip(q.clip.id))
+        assertEquals(ClipIntakeStatus.WAITING_QUOTA, repository.findByCanonicalId("youtube:QuotaClip1")!!.intakeStatus)
+        assertEquals(listOf("youtube:QuotaClip1" to 10L), scheduledDelayed)
+
+        preferences.consecutiveDownloadFailures = AppPreferences.AUTO_UPDATE_FAILURE_THRESHOLD
+        assertEquals(DownloaderUpdateResult.AlreadyUpToDate("2026.02.01"), manager.updateDownloader())
+        assertEquals(0, preferences.consecutiveDownloadFailures)
+
+        // Importing transient ANALYZING clip must normalize to QUEUED.
+        val importedJson = """{"format_version":2,"clips":[{"canonical_id":"youtube:Imp1","platform":"YOUTUBE","kind":"Short","normalized_url":"https://www.youtube.com/shorts/Imp1","intake_status":"ANALYZING","title":"Imported"}]}"""
+        val zos = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zos).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry(BackupManager.ARCHIVE_ENTRY_NAME))
+            zip.write(importedJson.toByteArray())
+            zip.closeEntry()
+        }
+        BackupManager(repository, manager).importFromZip(ByteArrayInputStream(zos.toByteArray()))
+        assertEquals(ClipIntakeStatus.QUEUED, repository.findByCanonicalId("youtube:Imp1")!!.intakeStatus)
     }
 }

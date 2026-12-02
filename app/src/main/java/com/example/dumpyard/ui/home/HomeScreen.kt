@@ -2,7 +2,6 @@ package com.example.dumpyard.ui.home
 
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
@@ -13,7 +12,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -40,12 +38,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items as gridItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -232,9 +232,8 @@ fun HomeScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(top = 14.dp, bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(top = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -426,155 +425,135 @@ fun HomeScreen(
                 }
             }
 
-            Column(
+            val activeQuery = searchQuery.trim()
+            BoxWithConstraints(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) {
-                val activeQuery = searchQuery.trim()
-                if (failedRetryCount > 0) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        Surface(
-                            onClick = onRetryAllFailed,
-                            shape = RoundedCornerShape(8.dp),
-                            color = BgRaised,
-                            border = BorderStroke(1.dp, Negative.copy(alpha = 0.55f)),
-                        ) {
-                            Text(
-                                text = "Retry all ($failedRetryCount)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Accent,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                val columnCount = when {
+                    maxWidth >= 600.dp -> 3
+                    maxWidth >= 320.dp -> 2
+                    else -> 1
+                }
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(columnCount),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 112.dp),
+                    verticalItemSpacing = 10.dp,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (failedRetryCount > 0) {
+                        item(key = "retry_all_bar", span = StaggeredGridItemSpan.FullLine) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                Surface(
+                                    onClick = onRetryAllFailed,
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = BgRaised,
+                                    border = BorderStroke(1.dp, Negative.copy(alpha = 0.55f)),
+                                ) {
+                                    Text(
+                                        text = "Retry all ($failedRetryCount)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Accent,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
-                AnimatedContent(
-                    targetState = filteredClips,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
-                    label = "libraryFilterTransition",
-                ) { currentClips ->
-                    if (currentClips.isEmpty()) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            color = BgCard,
-                            border = BorderStroke(1.dp, Hairline),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    if (filteredClips.isEmpty()) {
+                        item(key = "empty_state_card", span = StaggeredGridItemSpan.FullLine) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                color = BgCard,
+                                border = BorderStroke(1.dp, Hairline),
                             ) {
-                                Text(
-                                    text = when {
-                                        activeQuery.isNotEmpty() -> "No exact word match for \"$activeQuery\"."
-                                        selectedTagFilter != null -> "No #$selectedTagFilter clips yet"
-                                        else -> "Your library is empty"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextPrimary,
-                                )
-                                Text(
-                                    text = if (activeQuery.isNotEmpty()) {
-                                        "Try another keyword or ask AI directly."
-                                    } else {
-                                        "Add a public video link to save its title and notes."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (activeQuery.isNotEmpty()) {
-                                        OutlinedButton(
-                                            onClick = { searchQuery = "" },
-                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                                            shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(1.dp, Hairline),
-                                            colors = ButtonDefaults.outlinedButtonColors(
-                                                containerColor = BgRaised,
-                                                contentColor = TextPrimary,
-                                            ),
-                                        ) {
-                                            Text("Clear search", style = MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
-                                    if (selectedTagFilter != null) {
-                                        OutlinedButton(
-                                            onClick = { selectedTagFilter = null },
-                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                                            shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(1.dp, Hairline),
-                                            colors = ButtonDefaults.outlinedButtonColors(
-                                                containerColor = BgRaised,
-                                                contentColor = TextPrimary,
-                                            ),
-                                        ) {
-                                            Text("Show all", style = MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
-                                    Surface(
-                                        onClick = {
-                                            if (activeQuery.isNotEmpty()) onOpenAsk(activeQuery) else showAddSheet = true
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = when {
+                                            activeQuery.isNotEmpty() -> "No exact word match for \"$activeQuery\"."
+                                            selectedTagFilter != null -> "No #$selectedTagFilter clips yet"
+                                            else -> "Your library is empty"
                                         },
-                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = Accent,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary,
+                                    )
+                                    Text(
+                                        text = if (activeQuery.isNotEmpty()) {
+                                            "Try another keyword or ask AI directly."
+                                        } else {
+                                            "Add a public video link to save its title and notes."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (activeQuery.isNotEmpty()) {
+                                            OutlinedButton(
+                                                onClick = { searchQuery = "" },
+                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, Hairline),
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    containerColor = BgRaised,
+                                                    contentColor = TextPrimary,
+                                                ),
+                                            ) {
+                                                Text("Clear search", style = MaterialTheme.typography.labelLarge)
+                                            }
+                                        }
+                                        if (selectedTagFilter != null) {
+                                            OutlinedButton(
+                                                onClick = { selectedTagFilter = null },
+                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, Hairline),
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    containerColor = BgRaised,
+                                                    contentColor = TextPrimary,
+                                                ),
+                                            ) {
+                                                Text("Show all", style = MaterialTheme.typography.labelLarge)
+                                            }
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                if (activeQuery.isNotEmpty()) onOpenAsk(activeQuery) else showAddSheet = true
+                                            },
+                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Accent,
                                         ) {
-                                            Text(
-                                                text = if (activeQuery.isNotEmpty()) "Ask AI" else "Add link",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = OnAccent,
-                                            )
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = if (activeQuery.isNotEmpty()) "Ask AI" else "Add link",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = OnAccent,
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     } else {
-                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                            val columnCount = when {
-                                maxWidth >= 600.dp -> 3
-                                maxWidth >= 320.dp -> 2
-                                else -> 1
-                            }
-                            val columns = remember(currentClips, columnCount) {
-                                val cols = List(columnCount) { mutableListOf<SavedClip>() }
-                                val heights = IntArray(columnCount)
-                                currentClips.forEach { clip ->
-                                    val shortest = heights.indices.minByOrNull { heights[it] } ?: 0
-                                    cols[shortest].add(clip)
-                                    heights[shortest] += clip.title.length + (clip.snippet?.length ?: 0) + 48
-                                }
-                                cols
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                columns.forEach { colClips ->
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        colClips.forEach { clip ->
-                                            MasonryClipCard(
-                                                clip = clip,
-                                                onClick = { inspectingClipId = clip.id },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                        gridItems(filteredClips, key = { it.id }) { clip ->
+                            MasonryClipCard(
+                                clip = clip,
+                                onClick = { inspectingClipId = clip.id },
+                            )
                         }
                     }
                 }

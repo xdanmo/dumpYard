@@ -12,13 +12,13 @@ Local-first Android app for saving public Instagram Reels, YouTube Shorts, and Y
 
 - **YouTube Shorts & Videos:** Sent directly to Gemini by URL (falls back to temporary download only if direct URL inspection fails).
 - **Instagram Reels:** Temporarily downloaded on-device with audio via `youtubedl-android` (`yt-dlp` + FFmpeg), uploaded via the Gemini Files API, analyzed strictly from video visuals and spoken audio, indexed into Room FTS4 + Gemini embeddings, and deleted immediately in `finally`.
-- **Saved per item:** Strictly the canonical `sourceUrl`, Gemini-extracted insights (`title`, `summary`, `category`, `tags`, `tools`, `websites`, `ideas`, `actionItems`, `transcriptSummary`, `onScreenText`), completion checkboxes, favorites, and your personal notes. Captions, uploaders, hashtags, and local video files are not kept.
+- **Saved per item:** Strictly the canonical `sourceUrl`, Gemini-extracted `title`, `summary` (description), `mentioned_items`, and `tags` (reusing existing user tags first). Captions, uploaders, hashtags, and local video files are not kept.
 
 ## Features
 
 - **Resilient Queue:** Sequential WorkManager foreground service (`dataSync`), startup recovery of interrupted jobs, 429/503 exponential backoff + scheduled quota retries, Wi-Fi-only toggle, and low-battery pause toggle.
 - **Hybrid Search & Ask AI (RAG):** Live inline keyword + Room FTS4 + Gemini cosine-similarity rank fusion (`gemini-embedding-001`), plus cited natural-language chat over your top retrieved clips (with offline keyword fallback).
-- **Library Management:** Custom editable categories, tag rename/merge/delete tools, clip editing, single-tap re-analyze, checkable action items (`To try` filter), Favorites, and delete with Undo.
+- **Library Management:** Tag chip filtering on Home, tag rename/merge/delete tools in Settings, clip editing, single-tap re-analyze, and delete with Undo.
 - **Portable Backup & Privacy:** Full library `.zip` export/import (API key and cookies excluded), scrubbed diagnostics report viewer, and zero third-party analytics.
 
 ## Known limitations & troubleshooting

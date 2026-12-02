@@ -13,12 +13,14 @@ import com.example.dumpyard.settings.AppDiagnostics
 import com.example.dumpyard.settings.AppPreferences
 import com.example.dumpyard.ui.common.KeyTestStatus
 import com.example.dumpyard.ui.common.toStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -85,15 +87,7 @@ class SettingsViewModel(
     fun refreshTags() {
         val repo = repository ?: return
         viewModelScope.launch {
-            val counts = repo.listAllClips()
-                .asSequence()
-                .flatMap { it.tags.asSequence() }
-                .map { it.lowercase() }
-                .groupingBy { it }
-                .eachCount()
-                .entries
-                .sortedByDescending { it.value }
-                .map { it.key to it.value }
+            val counts = repo.listAllTagCounts()
             _uiState.update { it.copy(tagCounts = counts) }
         }
     }
@@ -114,6 +108,9 @@ class SettingsViewModel(
                     libraryIsError = false,
                 )
             }
+            if (updated > 0) {
+                launch { intakeManager?.backfillMissingEmbeddings(limit = 100) }
+            }
         }
     }
 
@@ -128,16 +125,22 @@ class SettingsViewModel(
                     libraryIsError = false,
                 )
             }
+            if (updated > 0) {
+                launch { intakeManager?.backfillMissingEmbeddings(limit = 100) }
+            }
         }
     }
 
-    fun exportBackup(output: OutputStream) {
+    fun exportBackup(openStream: () -> OutputStream?) {
         val manager = backupManager ?: return
         if (_uiState.value.isBackupBusy) return
         viewModelScope.launch {
             _uiState.update { it.copy(isBackupBusy = true, backupMessage = null, backupIsError = false) }
             runCatching {
-                manager.exportToZip(output)
+                withContext(Dispatchers.IO) {
+                    val out = openStream() ?: error("Could not open backup destination.")
+                    out.use { manager.exportToZip(it) }
+                }
             }.onSuccess { res ->
                 refreshDiagnostics()
                 _uiState.update {
@@ -159,13 +162,16 @@ class SettingsViewModel(
         }
     }
 
-    fun importBackup(input: InputStream) {
+    fun importBackup(openStream: () -> InputStream?) {
         val manager = backupManager ?: return
         if (_uiState.value.isBackupBusy) return
         viewModelScope.launch {
             _uiState.update { it.copy(isBackupBusy = true, backupMessage = null, backupIsError = false) }
             runCatching {
-                manager.importFromZip(input)
+                withContext(Dispatchers.IO) {
+                    val stream = openStream() ?: error("Could not open selected backup file.")
+                    stream.use { manager.importFromZip(it) }
+                }
             }.onSuccess { res ->
                 refreshTags()
                 refreshDiagnostics()

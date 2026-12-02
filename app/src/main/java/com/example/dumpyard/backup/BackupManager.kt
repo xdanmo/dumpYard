@@ -1,9 +1,12 @@
 package com.example.dumpyard.backup
 
 import com.example.dumpyard.data.ClipEntity
+import com.example.dumpyard.data.ClipIntakeStatus
 import com.example.dumpyard.data.ClipRepository
 import com.example.dumpyard.queue.ClipIntakeManager
 import com.example.dumpyard.settings.AppDiagnostics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
@@ -26,7 +29,7 @@ class BackupManager(
     private val repository: ClipRepository,
     private val intakeManager: ClipIntakeManager? = null,
 ) {
-    suspend fun exportToZip(output: OutputStream): BackupExportResult {
+    suspend fun exportToZip(output: OutputStream): BackupExportResult = withContext(Dispatchers.IO) {
         val clips = repository.listExportableEntities()
         val root = JSONObject().apply {
             put("format_version", FORMAT_VERSION)
@@ -41,10 +44,10 @@ class BackupManager(
             zip.closeEntry()
         }
         AppDiagnostics.log("Backup", "Exported ${clips.size} clips (no keys/cookies)")
-        return BackupExportResult(clipCount = clips.size)
+        BackupExportResult(clipCount = clips.size)
     }
 
-    suspend fun importFromZip(input: InputStream): BackupImportResult {
+    suspend fun importFromZip(input: InputStream): BackupImportResult = withContext(Dispatchers.IO) {
         val jsonText = ZipInputStream(input).use { zip ->
             var matched: String? = null
             var entry = zip.nextEntry
@@ -67,9 +70,12 @@ class BackupManager(
             }
         }
         val (imported, skipped) = repository.importEntities(entities)
-        runCatching { intakeManager?.backfillMissingEmbeddings(limit = 15) }
+        runCatching {
+            intakeManager?.resumePendingJobs()
+            intakeManager?.backfillMissingEmbeddings(limit = 50)
+        }
         AppDiagnostics.log("Backup", "Imported $imported clips ($skipped duplicates skipped)")
-        return BackupImportResult(importedCount = imported, skippedCount = skipped)
+        BackupImportResult(importedCount = imported, skippedCount = skipped)
     }
 
     companion object {
@@ -95,13 +101,19 @@ class BackupManager(
             val canonicalId = obj.optString("canonical_id").trim()
             val normalizedUrl = obj.optString("normalized_url").trim()
             if (canonicalId.isEmpty() || normalizedUrl.isEmpty()) return null
+            val rawStatus = obj.optString("intake_status", ClipIntakeStatus.READY.name)
+            val normalizedStatus = if (rawStatus in TRANSIENT_STATUSES) {
+                ClipIntakeStatus.QUEUED.name
+            } else {
+                rawStatus.ifBlank { ClipIntakeStatus.READY.name }
+            }
             return ClipEntity(
                 id = canonicalId,
                 canonicalId = canonicalId,
                 platform = obj.optString("platform", "INSTAGRAM"),
                 kind = obj.optString("kind", "Reel"),
                 normalizedUrl = normalizedUrl,
-                intakeStatus = obj.optString("intake_status", "READY"),
+                intakeStatus = normalizedStatus,
                 createdAtMs = obj.optLong("created_at_ms", System.currentTimeMillis()),
                 updatedAtMs = obj.optLong("updated_at_ms", System.currentTimeMillis()),
                 title = obj.optString("title", "Imported clip"),
@@ -111,5 +123,12 @@ class BackupManager(
                 isSample = false,
             )
         }
+
+        private val TRANSIENT_STATUSES = setOf(
+            ClipIntakeStatus.QUEUED.name,
+            ClipIntakeStatus.DOWNLOADING.name,
+            ClipIntakeStatus.ANALYZING.name,
+            ClipIntakeStatus.INDEXING.name,
+        )
     }
 }
