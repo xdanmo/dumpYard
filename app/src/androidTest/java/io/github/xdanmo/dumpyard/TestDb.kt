@@ -31,14 +31,14 @@ internal class FakeNetworkStatus(
 
 internal class RecordingScheduler : WorkScheduler {
     val immediate = mutableListOf<String>()
-    val delayed = mutableListOf<Pair<String, Long>>()
+    var backfillCalls: Int = 0
 
     override fun enqueueIntake(clipId: String, wifiOnly: Boolean) {
         immediate += clipId
     }
 
-    override fun enqueueDelayedRetry(clipId: String, wifiOnly: Boolean, delayMinutes: Long) {
-        delayed += clipId to delayMinutes
+    override fun enqueueEmbeddingBackfill() {
+        backfillCalls += 1
     }
 }
 

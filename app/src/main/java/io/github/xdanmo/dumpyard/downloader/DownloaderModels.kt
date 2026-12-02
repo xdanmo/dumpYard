@@ -47,14 +47,31 @@ fun classifyDownloadError(rawError: String?, isOnline: Boolean): DownloadFailure
             "requested format is not available" in lower ||
             "no video formats found" in lower ||
             "only images are available" in lower ||
-            "unsupported url" in lower -> DownloadFailureInfo(
+            "unsupported url" in lower ||
+            "there is no video in this post" in lower -> DownloadFailureInfo(
             kind = DownloadErrorKind.UNSUPPORTED,
-            message = if ("no audio track" in lower) {
-                "Downloaded video stream had no audio track. Tap Retry."
-            } else {
-                withDetail("No compatible video+audio stream found for this link.", brief)
+            message = when {
+                "no audio track" in lower -> "Downloaded video stream had no audio track. Tap Retry."
+                "there is no video in this post" in lower -> "This Instagram post has no video."
+                else -> withDetail("No compatible video+audio stream found for this link.", brief)
             },
             retryActionLabel = "Retry now",
+        )
+        "does not pass filter" in lower ||
+            "larger than max-filesize" in lower ||
+            "without producing a video file" in lower -> DownloadFailureInfo(
+            kind = DownloadErrorKind.UNSUPPORTED,
+            message = "This video is longer than 15 minutes (or larger than 150 MB).",
+            retryActionLabel = "Retry now",
+        )
+        "unable to extract" in lower ||
+            "extractor error" in lower ||
+            "please report this issue" in lower ||
+            "yt-dlp -u" in lower ||
+            "unable to download json metadata" in lower -> DownloadFailureInfo(
+            kind = DownloadErrorKind.EXTRACTOR_OUTDATED,
+            message = withDetail("Downloader extractor looks outdated. Update yt-dlp in Settings or retry.", brief),
+            retryActionLabel = "Retry after update",
         )
         "login required" in lower ||
             "use --cookies" in lower ||

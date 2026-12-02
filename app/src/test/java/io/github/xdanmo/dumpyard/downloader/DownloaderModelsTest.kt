@@ -51,5 +51,18 @@ class DownloaderModelsTest {
         val unknown = classifyDownloadError("Unexpected decoder exit 2", isOnline = true)
         assertEquals(DownloadErrorKind.UNKNOWN, unknown.kind)
         assertEquals("Retry now", unknown.retryActionLabel)
+
+        val extractor = classifyDownloadError("ERROR: Unable to extract video data; please report this issue", isOnline = true)
+        assertEquals(DownloadErrorKind.EXTRACTOR_OUTDATED, extractor.kind)
+
+        val oversized = classifyDownloadError("WARNING: File is larger than max-filesize (150M)", isOnline = true)
+        assertEquals(DownloadErrorKind.UNSUPPORTED, oversized.kind)
+        assertTrue(oversized.message.contains("15 minutes", ignoreCase = true))
+
+        val tooLong = classifyDownloadError("WARNING: Video does not pass filter (duration <= 900)", isOnline = true)
+        assertEquals(DownloadErrorKind.UNSUPPORTED, tooLong.kind)
+
+        val igImagePost = classifyDownloadError("ERROR: [Instagram] Abc: There is no video in this post", isOnline = true)
+        assertEquals(DownloadErrorKind.UNSUPPORTED, igImagePost.kind)
     }
 }

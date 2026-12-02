@@ -56,7 +56,7 @@ class MigrationTest {
 
     @Test
     fun databaseVersionHasExportedSchemaJson() {
-        val version = DumpYardDatabase::class.java.getAnnotation(Database::class.java)!!.version
+        val version = DumpYardDatabase.DB_VERSION
         val schemaPath = "${DumpYardDatabase::class.java.name}/$version.json"
         InstrumentationRegistry.getInstrumentation().context.assets.open(schemaPath).use { stream ->
             assertNotNull(stream.readBytes())

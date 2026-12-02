@@ -170,4 +170,84 @@ class GeminiVideoAnalyzerTest {
         assertEquals(listOf("Ollama (app) — Runs local models"), analysis.mentions)
         assertEquals(listOf("rag", "ai", "notes", "local", "search"), analysis.tags)
     }
+
+    @Test
+    fun `503 transient failure retries, slow 10-poll ACTIVE succeeds, and upload retry recovers`(): Unit = runBlocking {
+        val tempFile = File.createTempFile("analyzer_retry", ".mp4").apply {
+            writeBytes(ByteArray(128))
+            deleteOnExit()
+        }
+        var uploadAttempt = 0
+        var pollCount = 0
+        var genCount = 0
+
+        val transport = object : GeminiMediaTransport {
+            override fun request(
+                url: String,
+                method: String,
+                body: String?,
+                headers: Map<String, String>,
+            ): TransportResponse = when {
+                method == "POST" && url.contains("/upload/v1beta/files") -> {
+                    uploadAttempt += 1
+                    TransportResponse(200, "{}", headers = mapOf("X-Goog-Upload-URL" to "https://upload.example/s$uploadAttempt"))
+                }
+                method == "GET" && url.endsWith("/files/slow1") -> {
+                    pollCount += 1
+                    val state = if (pollCount >= 10) "ACTIVE" else "PROCESSING"
+                    TransportResponse(200, """{"name":"files/slow1","state":"$state"}""")
+                }
+                method == "POST" && url.contains(":generateContent") -> {
+                    genCount += 1
+                    if (genCount == 1) {
+                        TransportResponse(503, """{"error":{"message":"Service temporarily unavailable"}}""")
+                    } else {
+                        TransportResponse(
+                            200,
+                            """{"candidates":[{"content":{"parts":[{"text":"{\"title\":\"Recovered\",\"summary\":\"Worked after slow poll and 503 retry.\",\"mentioned_items\":[],\"tags\":[\"retry\"]}"}]}}]}""",
+                        )
+                    }
+                }
+                method == "DELETE" && url.endsWith("/files/slow1") -> TransportResponse(200, "{}")
+                else -> TransportResponse(500, "{}")
+            }
+
+            override fun uploadFileBytes(uploadUrl: String, file: File): TransportResponse {
+                if (uploadUrl.endsWith("/s1")) {
+                    return TransportResponse(502, "{}")
+                }
+                return TransportResponse(
+                    200,
+                    """{"file":{"name":"files/slow1","uri":"https://generativelanguage.googleapis.com/v1beta/files/slow1","state":"PROCESSING"}}""",
+                )
+            }
+        }
+
+        val analyzer = GeminiVideoAnalyzer(transport, pollDelayMs = 1L, backoffDelaysMs = listOf(1L, 1L, 1L))
+        val res = analyzer.analyzeVideoFile(tempFile, "AIzaSyTestKey1234", "gemini-flash-latest")
+        assertTrue(res is VideoAnalysisResult.Success)
+        assertEquals(2, uploadAttempt)
+        assertEquals(10, pollCount)
+        assertEquals(2, genCount)
+        tempFile.delete()
+    }
+
+    @Test
+    fun `gemini 400 size and duration limit errors map to unsupported without download fallback`(): Unit = runBlocking {
+        val transport = object : GeminiMediaTransport {
+            override fun request(url: String, method: String, body: String?, headers: Map<String, String>) =
+                TransportResponse(400, """{"error":{"message":"Video exceeds the maximum duration allowed"}}""")
+            override fun uploadFileBytes(uploadUrl: String, file: File) = TransportResponse(500, "{}")
+        }
+        val res = GeminiVideoAnalyzer(transport, backoffDelaysMs = listOf(1L)).analyzeYouTubeUrl(
+            "https://www.youtube.com/watch?v=abc12345678",
+            "AIzaSyTestKey1234",
+            "gemini-flash-latest",
+        )
+        assertTrue(res is VideoAnalysisResult.Failure)
+        val failure = res as VideoAnalysisResult.Failure
+        assertEquals(DownloadErrorKind.UNSUPPORTED, failure.errorKind)
+        assertFalse(failure.canFallbackDownload)
+        assertTrue(failure.message.contains("size or duration", ignoreCase = true))
+    }
 }

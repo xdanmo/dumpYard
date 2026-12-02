@@ -31,6 +31,7 @@ import io.github.xdanmo.dumpyard.downloader.YtDlpDownloader
 import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
 import io.github.xdanmo.dumpyard.queue.IntakeEnqueueResult
 import io.github.xdanmo.dumpyard.queue.NetworkStatusProvider
+import io.github.xdanmo.dumpyard.queue.ProcessOutcome
 import io.github.xdanmo.dumpyard.queue.WorkScheduler
 import io.github.xdanmo.dumpyard.search.LibrarySearchEngine
 import io.github.xdanmo.dumpyard.settings.AppPreferences
@@ -129,7 +130,7 @@ class Phase2IntakePipelineTest {
 
         online = true
         assertTrue(manager.retryClip(offlineSaved.id))
-        assertTrue(manager.processClip(offlineSaved.id))
+        assertEquals(ProcessOutcome.Done, manager.processClip(offlineSaved.id))
 
         assertEquals(0, downloadCalls)
         assertEquals("https://www.youtube.com/watch?v=Vid999888", analyzedUrl)
@@ -192,15 +193,16 @@ class Phase2IntakePipelineTest {
 
         val manager = ClipIntakeManager(repository, downloader, analyzer, preferences, onlineNet, WorkScheduler { _, _ -> })
         val queued = manager.intakeLink("https://www.instagram.com/reel/TempClean1/") as IntakeEnqueueResult.Queued
-        assertFalse(manager.processClip(queued.clip.id))
+        assertTrue(manager.processClip(queued.clip.id) is ProcessOutcome.Permanent)
 
         val failed = repository.findByCanonicalId("instagram:TempClean1")!!
         assertEquals(ClipIntakeStatus.FAILED, failed.intakeStatus)
         assertEquals(DownloadErrorKind.RATE_LIMITED, failed.errorKind)
+        assertEquals(0, preferences.consecutiveDownloadFailures)
         assertEquals("https://www.instagram.com/reel/TempClean1/", failed.sourceUrl)
 
         preferences.consecutiveDownloadFailures = AppPreferences.AUTO_UPDATE_FAILURE_THRESHOLD - 1
-        assertTrue(manager.processClip(queued.clip.id))
+        assertEquals(ProcessOutcome.Done, manager.processClip(queued.clip.id))
         assertTrue(updatedTriggered)
         assertTrue(seenCookies?.contains("sessionid") == true)
         assertFalse("Temp video file MUST be deleted immediately after Gemini analysis", tempMp4.exists())
@@ -234,7 +236,7 @@ class Phase2IntakePipelineTest {
 
         val manager = ClipIntakeManager(repository, downloader, analyzer, preferences, onlineNet, WorkScheduler { _, _ -> })
         val queued = manager.intakeLink("https://www.instagram.com/reel/NoAudio99/") as IntakeEnqueueResult.Queued
-        assertFalse(manager.processClip(queued.clip.id))
+        assertTrue(manager.processClip(queued.clip.id) is ProcessOutcome.Permanent)
         assertFalse("Silent temp file must still be deleted in finally", silentFile.exists())
         val saved = repository.findByCanonicalId("instagram:NoAudio99")!!
         assertEquals(DownloadErrorKind.UNSUPPORTED, saved.errorKind)
@@ -370,11 +372,11 @@ class Phase2IntakePipelineTest {
 
         // First real upload must not receive sample preview tags; second upload must receive real saved tags
         val queued = manager.intakeLink("https://youtu.be/RaycastClip1") as IntakeEnqueueResult.Queued
-        assertTrue(manager.processClip(queued.clip.id))
+        assertEquals(ProcessOutcome.Done, manager.processClip(queued.clip.id))
         assertEquals(emptyList<String>(), seenExistingTagsCalls.first())
 
         val queued2 = manager.intakeLink("https://youtu.be/ObsidianClip2") as IntakeEnqueueResult.Queued
-        assertTrue(manager.processClip(queued2.clip.id))
+        assertEquals(ProcessOutcome.Done, manager.processClip(queued2.clip.id))
         assertTrue("launcher" in seenExistingTagsCalls.last())
         assertTrue("ai-tools" in seenExistingTagsCalls.last())
         val ftsHits = repository.searchFtsIds("Rayca")
@@ -476,17 +478,26 @@ class Phase2IntakePipelineTest {
                 VideoAnalysisResult.Failure(DownloadErrorKind.GEMINI_QUOTA, "Quota exhausted", "Retry later")
         }
         val scheduledImmediate = mutableListOf<String>()
-        val scheduledDelayed = mutableListOf<Pair<String, Long>>()
+        var backfillCalls = 0
         val scheduler = object : WorkScheduler {
             override fun enqueueIntake(clipId: String, wifiOnly: Boolean) {
                 scheduledImmediate += clipId
             }
 
-            override fun enqueueDelayedRetry(clipId: String, wifiOnly: Boolean, delayMinutes: Long) {
-                scheduledDelayed += clipId to delayMinutes
+            override fun enqueueEmbeddingBackfill() {
+                backfillCalls += 1
             }
         }
-        val manager = ClipIntakeManager(repository, downloader, quotaAnalyzer, preferences, onlineNet, scheduler)
+        var fakeNowMs = System.currentTimeMillis()
+        val manager = ClipIntakeManager(
+            repository = repository,
+            downloader = downloader,
+            videoAnalyzer = quotaAnalyzer,
+            preferences = preferences,
+            networkStatus = onlineNet,
+            workScheduler = scheduler,
+            clockMs = { fakeNowMs },
+        )
 
         val q = manager.intakeLink("https://youtu.be/QuotaClip1") as IntakeEnqueueResult.Queued
         repository.markStatus(q.clip.id, ClipIntakeStatus.ANALYZING)
@@ -495,9 +506,23 @@ class Phase2IntakePipelineTest {
         assertEquals(listOf("youtube:QuotaClip1"), scheduledImmediate)
         assertEquals(ClipIntakeStatus.QUEUED, repository.findByCanonicalId("youtube:QuotaClip1")!!.intakeStatus)
 
-        assertFalse(manager.processClip(q.clip.id))
+        // recoverStuckJobs skips fresh ANALYZING jobs and rescues jobs > 25m old.
+        repository.markStatus(q.clip.id, ClipIntakeStatus.ANALYZING)
+        scheduledImmediate.clear()
+        assertTrue(manager.retryClip(q.clip.id)) // returns true but does NOT re-enqueue active job
+        assertEquals(emptyList<String>(), scheduledImmediate)
+        assertEquals(0, manager.recoverStuckJobs())
+        fakeNowMs += 30L * 60L * 1_000L
+        assertEquals(1, manager.recoverStuckJobs())
+        assertEquals(listOf("youtube:QuotaClip1"), scheduledImmediate)
+
+        assertEquals(ProcessOutcome.RetryLater(DownloadErrorKind.GEMINI_QUOTA), manager.processClip(q.clip.id))
         assertEquals(ClipIntakeStatus.WAITING_QUOTA, repository.findByCanonicalId("youtube:QuotaClip1")!!.intakeStatus)
-        assertEquals(listOf("youtube:QuotaClip1" to 10L), scheduledDelayed)
+
+        manager.markGaveUp(q.clip.id, DownloadErrorKind.GEMINI_QUOTA)
+        val gaveUp = repository.findByCanonicalId("youtube:QuotaClip1")!!
+        assertEquals(ClipIntakeStatus.FAILED, gaveUp.intakeStatus)
+        assertEquals(DownloadErrorKind.GEMINI_QUOTA, gaveUp.errorKind)
 
         preferences.consecutiveDownloadFailures = AppPreferences.AUTO_UPDATE_FAILURE_THRESHOLD
         assertEquals(DownloaderUpdateResult.AlreadyUpToDate("2026.02.01"), manager.updateDownloader())

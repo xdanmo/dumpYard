@@ -27,9 +27,14 @@ internal data class HttpOutcome(val statusCode: Int, val body: String)
 
 /** Verifies a Gemini API key with a minimal generateContent request and strict timeouts. */
 class GeminiKeyTester internal constructor(
+    private val retryDelaysMs: List<Long> = listOf(1_000L, 2_000L),
     private val sendRequest: (url: String, method: String, body: String?, apiKey: String) -> HttpOutcome,
 ) {
-    constructor() : this(::executeHttpRequest)
+    internal constructor(
+        sendRequest: (url: String, method: String, body: String?, apiKey: String) -> HttpOutcome,
+    ) : this(listOf(1_000L, 2_000L), sendRequest)
+
+    constructor() : this(listOf(1_000L, 2_000L), ::executeHttpRequest)
 
     suspend fun testKey(rawKey: String, model: String): KeyTestResult =
         withContext(Dispatchers.IO) {
@@ -62,15 +67,29 @@ class GeminiKeyTester internal constructor(
                     put("generationConfig", JSONObject().put("maxOutputTokens", 4))
                 }.toString()
 
-                val outcome = sendRequest(generateUrl, "POST", payload, key)
+                val first = withTransientRetry(
+                    delaysMs = retryDelaysMs,
+                    retryStatuses = setOf(500, 502, 504),
+                ) {
+                    val out = sendRequest(generateUrl, "POST", payload, key)
+                    TransportResponse(out.statusCode, out.body)
+                }
+                val outcome = HttpOutcome(first.statusCode, first.body)
                 if (outcome.statusCode == 503) {
                     // Model capacity spikes (503) shouldn't block key setup; confirm key auth via models.list.
-                    val listOutcome = sendRequest(
-                        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
-                        "GET",
-                        null,
-                        key,
-                    )
+                    val listResp = withTransientRetry(
+                        delaysMs = retryDelaysMs,
+                        retryStatuses = setOf(500, 502, 504),
+                    ) {
+                        val out = sendRequest(
+                            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+                            "GET",
+                            null,
+                            key,
+                        )
+                        TransportResponse(out.statusCode, out.body)
+                    }
+                    val listOutcome = HttpOutcome(listResp.statusCode, listResp.body)
                     return@withContext if (listOutcome.statusCode in 200..299) {
                         KeyTestResult.Valid(
                             model = cleanModel,

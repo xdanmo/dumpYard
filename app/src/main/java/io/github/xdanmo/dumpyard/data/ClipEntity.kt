@@ -30,6 +30,7 @@ enum class DownloadErrorKind {
     NETWORK,
     LOGIN_REQUIRED,
     RATE_LIMITED,
+    EXTRACTOR_OUTDATED,
     REMOVED_OR_PRIVATE,
     GEMINI_AUTH,
     GEMINI_QUOTA,

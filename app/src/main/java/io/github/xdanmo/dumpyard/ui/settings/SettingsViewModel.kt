@@ -9,6 +9,7 @@ import io.github.xdanmo.dumpyard.backup.BackupManager
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.downloader.DownloaderUpdateResult
 import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
+import io.github.xdanmo.dumpyard.queue.WorkScheduler
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.settings.AppPreferences
 import io.github.xdanmo.dumpyard.ui.common.KeyTestStatus
@@ -52,6 +53,7 @@ class SettingsViewModel(
     private val intakeManager: ClipIntakeManager? = null,
     private val repository: ClipRepository? = null,
     private val backupManager: BackupManager? = null,
+    private val workScheduler: WorkScheduler? = null,
 ) : ViewModel() {
 
     val maskedKey: StateFlow<String?> = preferences.maskedKeyTail
@@ -110,7 +112,7 @@ class SettingsViewModel(
                 )
             }
             if (updated > 0) {
-                launch { intakeManager?.backfillMissingEmbeddings(limit = 100) }
+                workScheduler?.enqueueEmbeddingBackfill()
             }
         }
     }
@@ -127,7 +129,7 @@ class SettingsViewModel(
                 )
             }
             if (updated > 0) {
-                launch { intakeManager?.backfillMissingEmbeddings(limit = 100) }
+                workScheduler?.enqueueEmbeddingBackfill()
             }
         }
     }

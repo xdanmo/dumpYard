@@ -89,6 +89,8 @@ class YtDlpDownloader(
                 addOption("--no-write-info-json")
                 addOption("--socket-timeout", "25")
                 addOption("--retries", "2")
+                addOption("--max-filesize", MAX_FILESIZE)
+                addOption("--match-filter", "duration <= $MAX_DURATION_SEC")
                 addOption("-S", "res:480,ext:mp4:m4a")
                 addOption("-f", "bv*+ba[ext=m4a]/bv*+ba/b[acodec!=none]/b")
                 addOption("--merge-output-format", "mp4")
@@ -148,5 +150,7 @@ class YtDlpDownloader(
 
     companion object {
         const val TMP_MEDIA_DIR = "tmp_media"
+        const val MAX_DURATION_SEC = 900
+        const val MAX_FILESIZE = "150M"
     }
 }

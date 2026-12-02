@@ -7,11 +7,15 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import io.github.xdanmo.dumpyard.di.appModule
 import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
+import io.github.xdanmo.dumpyard.queue.NetworkStatusProvider
+import io.github.xdanmo.dumpyard.queue.WorkScheduler
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
+import io.github.xdanmo.dumpyard.settings.AppPreferences
 import io.github.xdanmo.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.get
 import org.koin.android.ext.koin.androidContext
@@ -31,11 +35,28 @@ class DumpYardApp : Application() {
             publishShareShortcut()
             runCatchingCancellable {
                 val intakeManager: ClipIntakeManager = get()
+                val preferences: AppPreferences = get()
+                val workScheduler: WorkScheduler = get()
                 intakeManager.clearTempMediaCache()
                 intakeManager.resumePendingJobs()
+                if (preferences.hasKey.value) {
+                    workScheduler.enqueueEmbeddingBackfill()
+                }
                 intakeManager.refreshDownloaderVersion()
                 intakeManager.checkWeeklyUpdateIfDue()
             }.onFailure { AppDiagnostics.logError("Startup", it) }
+        }
+        appScope.launch {
+            runCatchingCancellable {
+                val networkStatus: NetworkStatusProvider = get()
+                val preferences: AppPreferences = get()
+                val workScheduler: WorkScheduler = get()
+                networkStatus.onlineState.drop(1).collect { online ->
+                    if (online && preferences.hasKey.value) {
+                        workScheduler.enqueueEmbeddingBackfill()
+                    }
+                }
+            }.onFailure { AppDiagnostics.logError("NetObserver", it) }
         }
     }
 

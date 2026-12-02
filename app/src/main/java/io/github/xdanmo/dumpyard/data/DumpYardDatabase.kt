@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ClipEntity::class, ClipFtsEntity::class],
-    version = 5,
+    version = DumpYardDatabase.DB_VERSION,
     exportSchema = true,
 )
 abstract class DumpYardDatabase : RoomDatabase() {
@@ -17,6 +17,7 @@ abstract class DumpYardDatabase : RoomDatabase() {
 
     companion object {
         const val DB_NAME = "dumpyard.db"
+        const val DB_VERSION = 5
 
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {

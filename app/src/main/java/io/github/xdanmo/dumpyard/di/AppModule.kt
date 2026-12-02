@@ -44,8 +44,8 @@ val appModule = module {
     single<WorkScheduler> { WorkManagerScheduler(androidContext(), get()) }
     single { ClipIntakeManager(get(), get(), get(), get(), get(), get(), get()) }
     single { LibrarySearchEngine(get(), get(), get(), get(), get()) }
-    single { BackupManager(get(), get()) }
+    single { BackupManager(get(), get(), get()) }
     viewModel { LibraryViewModel(get(), get(), get()) }
     viewModel { SetupViewModel(get(), get()) }
-    viewModel { SettingsViewModel(get(), get(), get(), get(), get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get()) }
 }

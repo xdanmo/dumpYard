@@ -121,40 +121,10 @@ class GeminiVideoAnalyzer internal constructor(
 
         var uploadedFileName: String? = null
         try {
-            val startMeta = JSONObject().put(
-                "file",
-                JSONObject().put("display_name", videoFile.nameWithoutExtension),
-            ).toString()
-            val startResp = transport.request(
-                url = "https://generativelanguage.googleapis.com/upload/v1beta/files",
-                method = "POST",
-                body = startMeta,
-                headers = mapOf(
-                    "x-goog-api-key" to key,
-                    "X-Goog-Upload-Protocol" to "resumable",
-                    "X-Goog-Upload-Command" to "start",
-                    "X-Goog-Upload-Header-Content-Length" to videoFile.length().toString(),
-                    "X-Goog-Upload-Header-Content-Type" to MIME_MP4,
-                    "Content-Type" to "application/json",
-                ),
-            )
-            if (startResp.statusCode !in 200..299) {
-                return@withContext classifyGeminiFailure(startResp.statusCode, startResp.body, key, false)
-            }
-            val uploadUrl = startResp.headers.entries
-                .firstOrNull { it.key.equals("X-Goog-Upload-URL", ignoreCase = true) }
-                ?.value
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: return@withContext VideoAnalysisResult.Failure(
-                    errorKind = DownloadErrorKind.UNKNOWN,
-                    message = "Gemini upload session did not return an upload URL. Retry.",
-                    retryActionLabel = "Retry now",
-                )
-
-            val finalizeResp = transport.uploadFileBytes(uploadUrl, videoFile)
-            if (finalizeResp.statusCode !in 200..299) {
-                return@withContext classifyGeminiFailure(finalizeResp.statusCode, finalizeResp.body, key, false)
+            val uploadOutcome = uploadWithSessionRetry(videoFile, key)
+            val finalizeResp = when (uploadOutcome) {
+                is UploadSessionResult.Failed -> return@withContext uploadOutcome.failure
+                is UploadSessionResult.Uploaded -> uploadOutcome.response
             }
 
             val fileObj = JSONObject(finalizeResp.body).optJSONObject("file")
@@ -219,9 +189,84 @@ class GeminiVideoAnalyzer internal constructor(
         }
     }
 
+    private sealed interface UploadSessionResult {
+        data class Uploaded(val response: TransportResponse) : UploadSessionResult
+        data class Failed(val failure: VideoAnalysisResult.Failure) : UploadSessionResult
+    }
+
+    private suspend fun uploadWithSessionRetry(videoFile: File, key: String): UploadSessionResult {
+        val startMeta = JSONObject().put(
+            "file",
+            JSONObject().put("display_name", videoFile.nameWithoutExtension),
+        ).toString()
+        var lastError: Throwable? = null
+        var lastResponse: TransportResponse? = null
+
+        repeat(MAX_UPLOAD_SESSIONS) { attempt ->
+            try {
+                val startResp = transport.request(
+                    url = "https://generativelanguage.googleapis.com/upload/v1beta/files",
+                    method = "POST",
+                    body = startMeta,
+                    headers = mapOf(
+                        "x-goog-api-key" to key,
+                        "X-Goog-Upload-Protocol" to "resumable",
+                        "X-Goog-Upload-Command" to "start",
+                        "X-Goog-Upload-Header-Content-Length" to videoFile.length().toString(),
+                        "X-Goog-Upload-Header-Content-Type" to MIME_MP4,
+                        "Content-Type" to "application/json",
+                    ),
+                )
+                if (startResp.statusCode !in 200..299) {
+                    if (startResp.statusCode in DEFAULT_TRANSIENT_HTTP_STATUSES && attempt + 1 < MAX_UPLOAD_SESSIONS) {
+                        lastResponse = startResp
+                        delay(backoffDelaysMs.getOrElse(attempt) { pollDelayMs })
+                        return@repeat
+                    }
+                    return UploadSessionResult.Failed(classifyGeminiFailure(startResp.statusCode, startResp.body, key, false))
+                }
+                val uploadUrl = startResp.headers.entries
+                    .firstOrNull { it.key.equals("X-Goog-Upload-URL", ignoreCase = true) }
+                    ?.value
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: return UploadSessionResult.Failed(
+                        VideoAnalysisResult.Failure(
+                            errorKind = DownloadErrorKind.UNKNOWN,
+                            message = "Gemini upload session did not return an upload URL. Retry.",
+                            retryActionLabel = "Retry now",
+                        ),
+                    )
+
+                val finalizeResp = transport.uploadFileBytes(uploadUrl, videoFile)
+                if (finalizeResp.statusCode in 200..299) {
+                    return UploadSessionResult.Uploaded(finalizeResp)
+                }
+                if (finalizeResp.statusCode in DEFAULT_TRANSIENT_HTTP_STATUSES && attempt + 1 < MAX_UPLOAD_SESSIONS) {
+                    lastResponse = finalizeResp
+                    delay(backoffDelaysMs.getOrElse(attempt) { pollDelayMs })
+                    return@repeat
+                }
+                return UploadSessionResult.Failed(classifyGeminiFailure(finalizeResp.statusCode, finalizeResp.body, key, false))
+            } catch (io: IOException) {
+                if (io is UnknownHostException || attempt + 1 >= MAX_UPLOAD_SESSIONS) throw io
+                lastError = io
+                AppDiagnostics.log("GeminiUpload", "Upload attempt ${attempt + 1} failed (${io::class.simpleName}), restarting session")
+                delay(backoffDelaysMs.getOrElse(attempt) { pollDelayMs })
+            }
+        }
+        lastResponse?.let { return UploadSessionResult.Failed(classifyGeminiFailure(it.statusCode, it.body, key, false)) }
+        throw lastError ?: IOException("Gemini upload session retries exhausted.")
+    }
+
     private suspend fun waitForFileActive(fileName: String, apiKey: String): String? {
-        repeat(MAX_POLL_ATTEMPTS) {
-            delay(pollDelayMs)
+        repeat(MAX_POLL_ATTEMPTS) { attempt ->
+            val stepDelay = if (pollDelayMs <= 50L) {
+                pollDelayMs
+            } else {
+                (pollDelayMs + attempt * 500L).coerceAtMost(5_000L)
+            }
+            delay(stepDelay)
             val resp = transport.request(
                 url = "https://generativelanguage.googleapis.com/v1beta/$fileName",
                 method = "GET",
@@ -254,14 +299,11 @@ class GeminiVideoAnalyzer internal constructor(
             "Content-Type" to "application/json",
         )
 
-        var resp = transport.request(url = endpoint, method = "POST", body = payload, headers = headers)
-        var attempt = 0
-        while (resp.statusCode in setOf(429, 503) && attempt < backoffDelaysMs.size) {
-            val waitMs = backoffDelaysMs[attempt]
-            AppDiagnostics.log("Gemini", "HTTP ${resp.statusCode}, backing off ${waitMs}ms")
-            delay(waitMs)
-            resp = transport.request(url = endpoint, method = "POST", body = payload, headers = headers)
-            attempt += 1
+        val resp = withTransientRetry(
+            delaysMs = backoffDelaysMs,
+            retryStatuses = setOf(429, 500, 502, 503, 504),
+        ) {
+            transport.request(url = endpoint, method = "POST", body = payload, headers = headers)
         }
 
         if (resp.statusCode !in 200..299) {
@@ -329,12 +371,19 @@ class GeminiVideoAnalyzer internal constructor(
                 message = detail ?: "Waiting for Gemini quota — queued to retry automatically.",
                 retryActionLabel = "Retry later",
             )
-            400, 404 -> VideoAnalysisResult.Failure(
-                errorKind = if (allowDownloadFallbackOn4xx) DownloadErrorKind.UNSUPPORTED else DownloadErrorKind.UNKNOWN,
-                message = detail ?: "Gemini could not inspect this video directly.",
-                retryActionLabel = "Retry now",
-                canFallbackDownload = allowDownloadFallbackOn4xx && "api key" !in detail.orEmpty().lowercase(),
-            )
+            400, 404 -> {
+                val lowerDetail = detail.orEmpty().lowercase()
+                val sizeOrDuration = "too large" in lowerDetail ||
+                    "exceeds" in lowerDetail ||
+                    "too long" in lowerDetail ||
+                    "duration" in lowerDetail
+                VideoAnalysisResult.Failure(
+                    errorKind = if (allowDownloadFallbackOn4xx || sizeOrDuration) DownloadErrorKind.UNSUPPORTED else DownloadErrorKind.UNKNOWN,
+                    message = if (sizeOrDuration) "This video exceeds Gemini's size or duration limit." else (detail ?: "Gemini could not inspect this video directly."),
+                    retryActionLabel = "Retry now",
+                    canFallbackDownload = allowDownloadFallbackOn4xx && !sizeOrDuration && "api key" !in lowerDetail,
+                )
+            }
             503 -> VideoAnalysisResult.Failure(
                 errorKind = DownloadErrorKind.GEMINI_QUOTA,
                 message = detail ?: "Selected Gemini model is temporarily busy (503). Retry shortly or change model.",
@@ -376,7 +425,8 @@ class GeminiVideoAnalyzer internal constructor(
 
     companion object {
         private const val MIME_MP4 = "video/mp4"
-        private const val MAX_POLL_ATTEMPTS = 24
+        private const val MAX_POLL_ATTEMPTS = 65
+        private const val MAX_UPLOAD_SESSIONS = 3
 
         val DEFAULT_PROMPT_INSTRUCTIONS = """
             Analyze BOTH spoken audio and visuals. Extract information strictly grounded in the video and return JSON with these fields:

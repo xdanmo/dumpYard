@@ -31,6 +31,12 @@ sealed interface IntakeEnqueueResult {
     data class Invalid(val reason: String) : IntakeEnqueueResult
 }
 
+sealed interface ProcessOutcome {
+    data object Done : ProcessOutcome
+    data class Permanent(val clipId: String) : ProcessOutcome
+    data class RetryLater(val reason: DownloadErrorKind) : ProcessOutcome
+}
+
 /**
  * Coordinates single-job video intake:
  * - YouTube Shorts/Videos go straight to Gemini by URL (fallback download only if direct fetch fails).
@@ -134,6 +140,14 @@ class ClipIntakeManager(
 
     suspend fun retryClip(clipId: String): Boolean {
         val existing = repository.findEntityById(clipId) ?: return false
+        val status = runCatching { ClipIntakeStatus.valueOf(existing.intakeStatus) }.getOrNull()
+        // Never restart or cancel an actively running download/analysis job.
+        if (status == ClipIntakeStatus.DOWNLOADING ||
+            status == ClipIntakeStatus.ANALYZING ||
+            status == ClipIntakeStatus.INDEXING
+        ) {
+            return true
+        }
         if (!networkStatus.isOnline()) {
             repository.markStatus(
                 id = clipId,
@@ -147,7 +161,7 @@ class ClipIntakeManager(
 
         repository.markStatus(id = clipId, status = ClipIntakeStatus.QUEUED)
         workScheduler.enqueueIntake(clipId, wifiOnly = false)
-        AppDiagnostics.log("Queue", "Re-enqueued $clipId")
+        AppDiagnostics.log("Queue", "Enqueued $clipId")
         return true
     }
 
@@ -166,8 +180,9 @@ class ClipIntakeManager(
         return enqueued
     }
 
-    suspend fun resumePendingJobs(): Int {
-        val pendingIds = repository.findPendingRecoveryIds()
+    suspend fun resumePendingJobs(onlyStale: Boolean = false): Int {
+        val staleCutoff = if (onlyStale) clockMs() - STUCK_JOB_THRESHOLD_MS else null
+        val pendingIds = repository.findPendingRecoveryIds(includeQuota = false, staleBeforeMs = staleCutoff)
         if (pendingIds.isEmpty()) return 0
         val wifiOnly = preferences.wifiOnlyDownloads.value
         pendingIds.forEach { id ->
@@ -175,37 +190,72 @@ class ClipIntakeManager(
             val needsDownload = id.startsWith("instagram:")
             workScheduler.enqueueIntake(id, wifiOnly = needsDownload && wifiOnly)
         }
-        AppDiagnostics.log("Queue", "Recovered ${pendingIds.size} interrupted queue items on startup")
+        AppDiagnostics.log("Queue", "Recovered ${pendingIds.size} interrupted queue items")
         return pendingIds.size
     }
 
+    suspend fun recoverStuckJobs(): Int = resumePendingJobs(onlyStale = true)
+
     suspend fun hasActiveQueuedJobs(): Boolean = repository.findPendingRecoveryIds(includeQuota = true).isNotEmpty()
+
+    suspend fun failedCount(): Int = repository.findRetryableFailedIds().size
+
+    suspend fun markInterrupted(clipId: String) {
+        val existing = repository.findEntityById(clipId) ?: return
+        val st = existing.intakeStatus
+        if (st == ClipIntakeStatus.DOWNLOADING.name ||
+            st == ClipIntakeStatus.ANALYZING.name ||
+            st == ClipIntakeStatus.INDEXING.name
+        ) {
+            repository.markStatus(clipId, ClipIntakeStatus.QUEUED)
+        }
+    }
+
+    suspend fun markFailed(clipId: String, t: Throwable) {
+        val key = preferences.readKeyForRequest()
+        val msg = AppDiagnostics.scrub(t.message ?: "Processing failed unexpectedly. Tap Retry.", secret = key)
+        repository.markStatus(
+            id = clipId,
+            status = ClipIntakeStatus.FAILED,
+            errorKind = DownloadErrorKind.UNKNOWN,
+            errorMessage = msg,
+            retryActionLabel = "Retry now",
+        )
+    }
+
+    suspend fun markGaveUp(clipId: String, reason: DownloadErrorKind) {
+        val msg = if (reason == DownloadErrorKind.GEMINI_QUOTA) {
+            "Gemini quota still exhausted. Daily limits reset later; tap Retry."
+        } else {
+            "Could not complete after repeated retries. Check internet and tap Retry."
+        }
+        repository.markStatus(
+            id = clipId,
+            status = ClipIntakeStatus.FAILED,
+            errorKind = reason,
+            errorMessage = msg,
+            retryActionLabel = "Retry now",
+        )
+    }
 
     suspend fun reembedClip(clipId: String) {
         val entity = repository.findEntityById(clipId) ?: return
         val key = preferences.readKeyForRequest() ?: return
         if (!networkStatus.isOnline() || entity.searchDocument.isBlank()) return
-        val vector = embedder.embed(entity.searchDocument, key, isQuery = false) ?: return
-        repository.updateEmbedding(clipId, vector)
-    }
-
-    suspend fun backfillMissingEmbeddings(limit: Int = 10): Int {
-        val key = preferences.readKeyForRequest() ?: return 0
-        if (!networkStatus.isOnline()) return 0
-        var updated = 0
-        repository.findMissingEmbeddingWork(limit = limit).forEach { row ->
-            val vec = embedder.embed(row.searchDocument, key, isQuery = false)
-            if (vec != null) {
-                repository.updateEmbedding(row.id, vec)
-                updated += 1
-            }
+        val vector = embedder.embed(entity.searchDocument, key, isQuery = false)
+        if (vector != null) {
+            repository.updateEmbedding(clipId, vector)
+        } else {
+            workScheduler.enqueueEmbeddingBackfill()
         }
-        return updated
     }
 
     /** Executes one clip sequentially: direct YouTube->Gemini OR temp audio+video MP4->Gemini->embed->delete temp file. */
-    suspend fun processClip(clipId: String): Boolean = processMutex.withLock {
-        val entity = repository.findEntityById(clipId) ?: return true
+    suspend fun processClip(
+        clipId: String,
+        onStage: suspend (String) -> Unit = {},
+    ): ProcessOutcome = processMutex.withLock {
+        val entity = repository.findEntityById(clipId) ?: return ProcessOutcome.Done
         val apiKey = preferences.readKeyForRequest()
         if (apiKey.isNullOrBlank()) {
             repository.markStatus(
@@ -215,31 +265,26 @@ class ClipIntakeManager(
                 errorMessage = "Add your Gemini API key in Settings before analyzing videos.",
                 retryActionLabel = "Retry now",
             )
-            return false
+            return ProcessOutcome.Permanent(clipId)
         }
 
         if (!networkStatus.isOnline()) {
-            repository.markStatus(
-                id = clipId,
-                status = ClipIntakeStatus.FAILED,
-                errorKind = DownloadErrorKind.NETWORK,
-                errorMessage = "Offline — source link saved. Tap Retry once online.",
-                retryActionLabel = "Retry now",
-            )
-            return false
+            repository.markStatus(clipId, ClipIntakeStatus.QUEUED)
+            return ProcessOutcome.RetryLater(DownloadErrorKind.NETWORK)
         }
 
         val model = preferences.modelName.value
         val existingTags = repository.topExistingTags()
         val result = if (entity.platform == ClipPlatform.YOUTUBE.name) {
-            processYouTubeClip(entity, apiKey, model, existingTags)
+            processYouTubeClip(entity, apiKey, model, existingTags, onStage)
         } else {
-            downloadTempThenAnalyze(entity, apiKey, model, existingTags)
+            downloadTempThenAnalyze(entity, apiKey, model, existingTags, onStage)
         }
 
         return when (result) {
             is VideoAnalysisResult.Success -> {
                 preferences.consecutiveDownloadFailures = 0
+                onStage("Indexing search…")
                 repository.markStatus(clipId, ClipIntakeStatus.INDEXING)
                 val doc = buildIndexText(
                     result.analysis.title,
@@ -249,8 +294,11 @@ class ClipIntakeManager(
                 )
                 val vector = embedder.embed(doc, apiKey, isQuery = false)
                 repository.saveAnalysisResult(clipId, result.analysis, vector)
+                if (vector == null) {
+                    workScheduler.enqueueEmbeddingBackfill()
+                }
                 AppDiagnostics.log("Analyze", "Completed $clipId (embedded=${vector != null})")
-                true
+                ProcessOutcome.Done
             }
             is VideoAnalysisResult.Failure -> {
                 val quotaWait = result.errorKind == DownloadErrorKind.GEMINI_QUOTA
@@ -262,14 +310,7 @@ class ClipIntakeManager(
                     retryActionLabel = result.retryActionLabel,
                 )
                 AppDiagnostics.log("Analyze", "Failed $clipId kind=${result.errorKind}: ${result.message}", secret = apiKey)
-                if (quotaWait) {
-                    workScheduler.enqueueDelayedRetry(
-                        clipId = clipId,
-                        wifiOnly = entity.platform == ClipPlatform.INSTAGRAM.name && preferences.wifiOnlyDownloads.value,
-                        delayMinutes = QUOTA_RETRY_DELAY_MINUTES,
-                    )
-                }
-                false
+                if (quotaWait) ProcessOutcome.RetryLater(DownloadErrorKind.GEMINI_QUOTA) else ProcessOutcome.Permanent(clipId)
             }
         }
     }
@@ -279,7 +320,9 @@ class ClipIntakeManager(
         apiKey: String,
         model: String,
         existingTags: List<String>,
+        onStage: suspend (String) -> Unit,
     ): VideoAnalysisResult {
+        onStage("Analyzing with Gemini…")
         repository.markStatus(entity.id, ClipIntakeStatus.ANALYZING)
         val videoId = entity.canonicalId.removePrefix("youtube:")
         val directUrl = if (videoId.isNotBlank() && entity.canonicalId.startsWith("youtube:")) {
@@ -290,7 +333,7 @@ class ClipIntakeManager(
         val directResult = videoAnalyzer.analyzeYouTubeUrl(directUrl, apiKey, model, existingTags)
         if (directResult is VideoAnalysisResult.Failure && directResult.canFallbackDownload) {
             AppDiagnostics.log("Analyze", "YouTube direct failed, falling back to temp download for ${entity.id}")
-            return downloadTempThenAnalyze(entity, apiKey, model, existingTags)
+            return downloadTempThenAnalyze(entity, apiKey, model, existingTags, onStage)
         }
         return directResult
     }
@@ -300,15 +343,19 @@ class ClipIntakeManager(
         apiKey: String,
         model: String,
         existingTags: List<String>,
+        onStage: suspend (String) -> Unit,
     ): VideoAnalysisResult {
+        onStage("Downloading video…")
         repository.markStatus(entity.id, ClipIntakeStatus.DOWNLOADING)
-        val cookies = preferences.readCookiesForRequest()
+        val cookies = if (entity.platform == ClipPlatform.INSTAGRAM.name) preferences.readCookiesForRequest() else null
         val downloadResult = runWithAutoUpdateFallback {
             downloader.downloadTempMp4(entity.normalizedUrl, entity.canonicalId, cookies)
         }
         val tempDownload = downloadResult.getOrElse { err ->
-            preferences.consecutiveDownloadFailures += 1
             val info = classifyDownloadError(err.message, networkStatus.isOnline())
+            if (info.kind == DownloadErrorKind.EXTRACTOR_OUTDATED) {
+                preferences.consecutiveDownloadFailures += 1
+            }
             return VideoAnalysisResult.Failure(
                 errorKind = info.kind,
                 message = info.message,
@@ -325,6 +372,7 @@ class ClipIntakeManager(
                     retryActionLabel = "Retry now",
                 )
             }
+            onStage("Analyzing with Gemini…")
             repository.markStatus(entity.id, ClipIntakeStatus.ANALYZING)
             videoAnalyzer.analyzeVideoFile(tempFile, apiKey, model, existingTags)
         } finally {
@@ -408,6 +456,6 @@ class ClipIntakeManager(
     }
 
     companion object {
-        private const val QUOTA_RETRY_DELAY_MINUTES = 10L
+        private const val STUCK_JOB_THRESHOLD_MS = 15L * 60L * 1_000L
     }
 }

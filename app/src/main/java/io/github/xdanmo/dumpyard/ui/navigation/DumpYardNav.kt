@@ -58,6 +58,8 @@ fun DumpYardNavHost(
     libraryViewModel: LibraryViewModel = koinViewModel(),
     externalOpenClipId: String? = null,
     onConsumedExternalClip: () -> Unit = {},
+    externalOpenFailedFilter: Boolean = false,
+    onConsumedExternalFailedFilter: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val clips by libraryViewModel.clips.collectAsState()
@@ -69,6 +71,7 @@ fun DumpYardNavHost(
         if (preferences.hasKey.value) Routes.HOME else Routes.SETUP
     }
     var pendingOpenClipId by remember { mutableStateOf<String?>(null) }
+    var pendingFailedFilter by remember { mutableStateOf(false) }
 
     LaunchedEffect(externalOpenClipId) {
         if (externalOpenClipId != null) {
@@ -77,6 +80,16 @@ fun DumpYardNavHost(
                 pendingOpenClipId = externalOpenClipId
             }
             onConsumedExternalClip()
+        }
+    }
+
+    LaunchedEffect(externalOpenFailedFilter) {
+        if (externalOpenFailedFilter) {
+            if (preferences.hasKey.value) {
+                navController.popBackStack(Routes.HOME, inclusive = false)
+                pendingFailedFilter = true
+            }
+            onConsumedExternalFailedFilter()
         }
     }
 
@@ -149,6 +162,8 @@ fun DumpYardNavHost(
                 snackbarHostState = snackbarHostState,
                 pendingOpenClipId = pendingOpenClipId,
                 onConsumedOpenClip = { pendingOpenClipId = null },
+                pendingOpenFailedFilter = pendingFailedFilter,
+                onConsumedFailedFilter = { pendingFailedFilter = false },
                 hybridSearchIds = hybridSearchIds,
                 onSearchQueryChanged = libraryViewModel::updateHybridSearch,
                 onOpenSettings = {

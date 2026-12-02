@@ -28,6 +28,7 @@ fun interface LibraryChatClient {
 /** Synthesizes strictly grounded answers from retrieved saved clips (title, description, mentioned items, tags, video link). */
 class GeminiChatClient internal constructor(
     private val transport: GeminiMediaTransport = HttpMediaTransport(),
+    private val retryDelaysMs: List<Long> = listOf(1_000L, 2_000L, 4_000L),
 ) : LibraryChatClient {
 
     constructor() : this(HttpMediaTransport())
@@ -48,15 +49,17 @@ class GeminiChatClient internal constructor(
         val payload = buildChatPayload(question, retrievedClips, historySummary)
         val encodedModel = URLEncoder.encode(cleanModel, Charsets.UTF_8.name())
         try {
-            val resp = transport.request(
-                url = "https://generativelanguage.googleapis.com/v1beta/models/$encodedModel:generateContent",
-                method = "POST",
-                body = payload,
-                headers = mapOf(
-                    "x-goog-api-key" to key,
-                    "Content-Type" to "application/json",
-                ),
-            )
+            val resp = withTransientRetry(delaysMs = retryDelaysMs) {
+                transport.request(
+                    url = "https://generativelanguage.googleapis.com/v1beta/models/$encodedModel:generateContent",
+                    method = "POST",
+                    body = payload,
+                    headers = mapOf(
+                        "x-goog-api-key" to key,
+                        "Content-Type" to "application/json",
+                    ),
+                )
+            }
             if (resp.statusCode !in 200..299) return@withContext null
             parseChatReply(resp.body, retrievedClips.map { it.id }.toSet())
         } catch (ce: CancellationException) {

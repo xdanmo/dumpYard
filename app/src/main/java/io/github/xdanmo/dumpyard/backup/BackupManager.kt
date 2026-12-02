@@ -4,6 +4,7 @@ import io.github.xdanmo.dumpyard.data.ClipEntity
 import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
+import io.github.xdanmo.dumpyard.queue.WorkScheduler
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,7 @@ data class BackupImportResult(
 class BackupManager(
     private val repository: ClipRepository,
     private val intakeManager: ClipIntakeManager? = null,
+    private val workScheduler: WorkScheduler? = null,
 ) {
     suspend fun exportToZip(output: OutputStream): BackupExportResult = withContext(Dispatchers.IO) {
         val clips = repository.listExportableEntities()
@@ -73,7 +75,7 @@ class BackupManager(
         val (imported, skipped) = repository.importEntities(entities)
         runCatchingCancellable {
             intakeManager?.resumePendingJobs()
-            intakeManager?.backfillMissingEmbeddings(limit = 50)
+            workScheduler?.enqueueEmbeddingBackfill()
         }.onFailure { AppDiagnostics.logError("BackupPostImport", it) }
         AppDiagnostics.log("Backup", "Imported $imported clips ($skipped duplicates skipped)")
         BackupImportResult(importedCount = imported, skippedCount = skipped)

@@ -124,6 +124,8 @@ fun HomeScreen(
     snackbarHostState: SnackbarHostState,
     pendingOpenClipId: String? = null,
     onConsumedOpenClip: () -> Unit = {},
+    pendingOpenFailedFilter: Boolean = false,
+    onConsumedFailedFilter: () -> Unit = {},
     hybridSearchIds: List<String>? = null,
     onSearchQueryChanged: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
@@ -136,6 +138,7 @@ fun HomeScreen(
     onRemoveClip: (SavedClip) -> Unit,
 ) {
     var selectedTagFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var filterFailedOnly by rememberSaveable { mutableStateOf(false) }
 
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -148,8 +151,17 @@ fun HomeScreen(
     LaunchedEffect(pendingOpenClipId, clips) {
         if (pendingOpenClipId != null && clips.any { it.id == pendingOpenClipId }) {
             selectedTagFilter = null
+            filterFailedOnly = false
             inspectingClipId = pendingOpenClipId
             onConsumedOpenClip()
+        }
+    }
+
+    LaunchedEffect(pendingOpenFailedFilter) {
+        if (pendingOpenFailedFilter) {
+            selectedTagFilter = null
+            filterFailedOnly = true
+            onConsumedFailedFilter()
         }
     }
 
@@ -194,13 +206,14 @@ fun HomeScreen(
     val filteredClips = remember(
         clips,
         selectedTagFilter,
+        filterFailedOnly,
         searchQuery,
         hybridSearchIds,
     ) {
-        val scoped = if (selectedTagFilter == null) {
-            clips
-        } else {
-            clips.filter { clip -> clip.tags.any { it.equals(selectedTagFilter, ignoreCase = true) } }
+        val scoped = clips.filter { clip ->
+            val tagOk = selectedTagFilter == null || clip.tags.any { it.equals(selectedTagFilter, ignoreCase = true) }
+            val failedOk = !filterFailedOnly || clip.intakeStatus == ClipIntakeStatus.FAILED || clip.intakeStatus == ClipIntakeStatus.WAITING_QUOTA
+            tagOk && failedOk
         }
         if (searchQuery.isBlank()) {
             scoped
@@ -443,24 +456,41 @@ fun HomeScreen(
                     verticalItemSpacing = 10.dp,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (failedRetryCount > 0) {
+                    if (failedRetryCount > 0 || filterFailedOnly) {
                         item(key = "retry_all_bar", span = StaggeredGridItemSpan.FullLine) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             ) {
-                                Surface(
-                                    onClick = onRetryAllFailed,
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = BgRaised,
-                                    border = BorderStroke(1.dp, Negative.copy(alpha = 0.55f)),
-                                ) {
-                                    Text(
-                                        text = "Retry all ($failedRetryCount)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Accent,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    )
+                                if (filterFailedOnly) {
+                                    Surface(
+                                        onClick = { filterFailedOnly = false },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = BgRaised,
+                                        border = BorderStroke(1.dp, Hairline),
+                                    ) {
+                                        Text(
+                                            text = "Failed only · Show all",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextPrimary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                                if (failedRetryCount > 0) {
+                                    Surface(
+                                        onClick = onRetryAllFailed,
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = BgRaised,
+                                        border = BorderStroke(1.dp, Negative.copy(alpha = 0.55f)),
+                                    ) {
+                                        Text(
+                                            text = "Retry all ($failedRetryCount)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Accent,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
