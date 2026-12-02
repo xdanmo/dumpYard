@@ -16,18 +16,23 @@ import io.github.xdanmo.dumpyard.downloader.classifyDownloadError
 import io.github.xdanmo.dumpyard.intake.ClipPlatform
 import io.github.xdanmo.dumpyard.intake.classifyClipLink
 import io.github.xdanmo.dumpyard.intake.extractShareUrl
+import io.github.xdanmo.dumpyard.intake.resolveInstagramShareRedirect
 import io.github.xdanmo.dumpyard.library.ClipLinkStatus
 import io.github.xdanmo.dumpyard.library.SavedClip
 import io.github.xdanmo.dumpyard.search.SearchThresholds
 import io.github.xdanmo.dumpyard.search.rankSimilarVectors
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.settings.AppPreferences
+import io.github.xdanmo.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface IntakeEnqueueResult {
@@ -57,6 +62,8 @@ class ClipIntakeManager(
     private val workScheduler: WorkScheduler,
     private val embedder: TextEmbedder = TextEmbedder { _, _, _ -> null },
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val shareRedirectResolver: suspend (String) -> String? = ::resolveInstagramShareRedirect,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val updateMutex = Mutex()
     private val processMutex = Mutex()
@@ -68,14 +75,24 @@ class ClipIntakeManager(
 
     suspend fun intakeLink(rawInput: String, allowShareExtract: Boolean = false): IntakeEnqueueResult {
         val candidate = if (allowShareExtract) extractShareUrl(rawInput) else rawInput.trim()
-        val parsed = classifyClipLink(candidate)
-        if (parsed !is ClipLinkStatus.Ready) {
-            val reason = if (parsed is ClipLinkStatus.Unsupported) {
-                parsed.reason
+        val initialParsed = classifyClipLink(candidate)
+        if (initialParsed !is ClipLinkStatus.Ready) {
+            val reason = if (initialParsed is ClipLinkStatus.Unsupported) {
+                initialParsed.reason
             } else {
-                "Paste a public Instagram Reel, YouTube Short, or YouTube video link."
+                "Paste a public Instagram Reel/post, YouTube Short, or YouTube video link."
             }
             return IntakeEnqueueResult.Invalid(reason)
+        }
+
+        val parsed = if (initialParsed.canonicalId.startsWith("instagram:share_") && networkStatus.isOnline()) {
+            val resolvedUrl = withContext(ioDispatcher) {
+                runCatchingCancellable { shareRedirectResolver(initialParsed.normalizedUrl) }.getOrNull()
+            }
+            val reclassified = resolvedUrl?.let(::classifyClipLink) as? ClipLinkStatus.Ready
+            reclassified ?: initialParsed
+        } else {
+            initialParsed
         }
 
         repository.findByCanonicalId(parsed.canonicalId)?.let { existing ->

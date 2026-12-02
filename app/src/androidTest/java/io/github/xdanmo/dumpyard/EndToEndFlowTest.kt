@@ -281,7 +281,7 @@ class EndToEndFlowTest {
         rule.onNodeWithText("Save link").assertIsNotEnabled()
 
         rule.onNodeWithContentDescription("Clip link input").performTextInput("https://evil.example/?next=instagram.com/reel/abc")
-        rule.onNodeWithText("Only public Instagram Reels, YouTube Shorts, or YouTube videos work").assertIsDisplayed()
+        rule.onNodeWithText("Only public Instagram Reels/posts, YouTube Shorts, or YouTube videos work").assertIsDisplayed()
         rule.onNodeWithText("Save link").assertIsNotEnabled()
 
         rule.onNodeWithContentDescription("Clear link").performClick()

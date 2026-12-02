@@ -96,7 +96,7 @@ class QueueAndWorkerTest {
             ): VideoAnalysisResult = when (mode) {
                 "quota" -> VideoAnalysisResult.Failure(DownloadErrorKind.GEMINI_QUOTA, "Quota exhausted", "Retry later")
                 "cancel" -> {
-                    repository.markStatus("youtube:WorkClip1", ClipIntakeStatus.ANALYZING)
+                    repository.markStatus("youtube:WorkClip111", ClipIntakeStatus.ANALYZING)
                     throw CancellationException("Worker cancelled")
                 }
                 "boom" -> throw IllegalStateException("Crash AIzaSyQueueWorker1234")
@@ -109,7 +109,7 @@ class QueueAndWorkerTest {
                 error("Unused")
         }
         val manager = ClipIntakeManager(repository, noopDownloader, analyzer, preferences, onlineNetwork, WorkScheduler { _, _ -> })
-        val queued = manager.intakeLink("https://youtu.be/WorkClip1") as IntakeEnqueueResult.Queued
+        val queued = manager.intakeLink("https://youtu.be/WorkClip111") as IntakeEnqueueResult.Queued
         val clipId = queued.clip.id
 
         var completeNotifications = 0
@@ -136,7 +136,7 @@ class QueueAndWorkerTest {
             onNotifyAttention = { attentionNotifications += 1 },
         )
         assertEquals(ListenableWorker.Result.success(), gaveUpRes)
-        assertEquals(ClipIntakeStatus.FAILED, repository.findByCanonicalId("youtube:WorkClip1")!!.intakeStatus)
+        assertEquals(ClipIntakeStatus.FAILED, repository.findByCanonicalId("youtube:WorkClip111")!!.intakeStatus)
         assertTrue(attentionNotifications >= 1)
 
         // 3. CancellationException resets ANALYZING -> QUEUED and rethrows
@@ -155,7 +155,7 @@ class QueueAndWorkerTest {
             cancelledCaught = true
         }
         assertTrue(cancelledCaught)
-        assertEquals(ClipIntakeStatus.QUEUED, repository.findByCanonicalId("youtube:WorkClip1")!!.intakeStatus)
+        assertEquals(ClipIntakeStatus.QUEUED, repository.findByCanonicalId("youtube:WorkClip111")!!.intakeStatus)
 
         // 4. Unexpected throwable marks FAILED with scrubbed message
         mode = "boom"
@@ -168,7 +168,7 @@ class QueueAndWorkerTest {
             onNotifyAttention = {},
         )
         assertEquals(ListenableWorker.Result.success(), failedRes)
-        val afterCrash = repository.findByCanonicalId("youtube:WorkClip1")!!
+        val afterCrash = repository.findByCanonicalId("youtube:WorkClip111")!!
         assertEquals(ClipIntakeStatus.FAILED, afterCrash.intakeStatus)
         assertTrue(afterCrash.errorMessage?.contains("AIzaSyQueueWorker1234") == false)
 

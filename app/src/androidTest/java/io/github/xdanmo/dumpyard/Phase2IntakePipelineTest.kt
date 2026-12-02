@@ -118,15 +118,15 @@ class Phase2IntakePipelineTest {
 
         val manager = ClipIntakeManager(repository, fakeDownloader, fakeAnalyzer, preferences, fakeNetwork, WorkScheduler { _, _ -> })
 
-        val queued = manager.intakeLink("https://www.youtube.com/shorts/Vid999888?feature=share") as IntakeEnqueueResult.Queued
+        val queued = manager.intakeLink("https://www.youtube.com/shorts/Vid99988811?feature=share") as IntakeEnqueueResult.Queued
         assertTrue(queued.offlineSaved)
-        val offlineSaved = repository.findByCanonicalId("youtube:Vid999888")!!
+        val offlineSaved = repository.findByCanonicalId("youtube:Vid99988811")!!
         assertEquals(ClipIntakeStatus.FAILED, offlineSaved.intakeStatus)
-        assertEquals("https://www.youtube.com/shorts/Vid999888", offlineSaved.sourceUrl)
+        assertEquals("https://www.youtube.com/shorts/Vid99988811", offlineSaved.sourceUrl)
 
-        val dupWatch = manager.intakeLink("https://www.youtube.com/watch?v=Vid999888") as IntakeEnqueueResult.Duplicate
+        val dupWatch = manager.intakeLink("https://www.youtube.com/watch?v=Vid99988811") as IntakeEnqueueResult.Duplicate
         assertEquals(offlineSaved.id, dupWatch.existingClip.id)
-        val dupShort = manager.intakeLink("https://youtu.be/Vid999888") as IntakeEnqueueResult.Duplicate
+        val dupShort = manager.intakeLink("https://youtu.be/Vid99988811") as IntakeEnqueueResult.Duplicate
         assertEquals(offlineSaved.id, dupShort.existingClip.id)
 
         online = true
@@ -134,15 +134,15 @@ class Phase2IntakePipelineTest {
         assertEquals(ProcessOutcome.Done, manager.processClip(offlineSaved.id))
 
         assertEquals(0, downloadCalls)
-        assertEquals("https://www.youtube.com/watch?v=Vid999888", analyzedUrl)
+        assertEquals("https://www.youtube.com/watch?v=Vid99988811", analyzedUrl)
 
-        val completed = repository.findByCanonicalId("youtube:Vid999888")!!
+        val completed = repository.findByCanonicalId("youtube:Vid99988811")!!
         assertEquals(ClipIntakeStatus.READY, completed.intakeStatus)
         assertEquals("Morning Focus Routine", completed.title)
         assertEquals("Explains delaying coffee and tackling deep work first.", completed.snippet)
         assertEquals(listOf("Deep Work (book) — Focused work framework"), completed.mentions)
         assertEquals(listOf("focus", "habits"), completed.tags)
-        assertEquals("https://www.youtube.com/shorts/Vid999888", completed.sourceUrl)
+        assertEquals("https://www.youtube.com/shorts/Vid99988811", completed.sourceUrl)
     }
 
     @Test
@@ -256,7 +256,7 @@ class Phase2IntakePipelineTest {
         val realDb = GlobalContext.get().get<DumpYardDatabase>()
         runBlocking {
             realDb.clipDao().deleteById("instagram:SharedSheet99")
-            realDb.clipDao().deleteById("youtube:ShareShort99")
+            realDb.clipDao().deleteById("youtube:ShareSht991")
         }
         val shareIntent = Intent(context, ShareReceiverActivity::class.java).apply {
             action = Intent.ACTION_SEND
@@ -279,23 +279,23 @@ class Phase2IntakePipelineTest {
 
         val ytClipShareIntent = Intent(context, ShareReceiverActivity::class.java).apply {
             action = Intent.ACTION_SEND
-            type = "text/*"
+            type = "text/plain"
             clipData = ClipData.newPlainText(
                 "Short",
-                "Watch (https://www.youtube.com/shorts/ShareShort99?si=abc)!",
+                "Watch (https://www.youtube.com/shorts/ShareSht991?si=abc)!",
             )
         }
         ActivityScenario.launch<ShareReceiverActivity>(ytClipShareIntent).use {
             runBlocking {
-                var found = realDb.clipDao().findByCanonicalId("youtube:ShareShort99")
+                var found = realDb.clipDao().findByCanonicalId("youtube:ShareSht991")
                 var attempts = 0
                 while (found == null && attempts < 20) {
                     kotlinx.coroutines.delay(100)
-                    found = realDb.clipDao().findByCanonicalId("youtube:ShareShort99")
+                    found = realDb.clipDao().findByCanonicalId("youtube:ShareSht991")
                     attempts += 1
                 }
                 assertNotNull("ShareReceiverActivity should persist ClipData Short in Room", found)
-                assertEquals("https://www.youtube.com/shorts/ShareShort99", found!!.normalizedUrl)
+                assertEquals("https://www.youtube.com/shorts/ShareSht991", found!!.normalizedUrl)
             }
         }
     }
@@ -328,7 +328,7 @@ class Phase2IntakePipelineTest {
         val fakeAnalyzer = object : VideoAnalyzer {
             override suspend fun analyzeYouTubeUrl(youtubeUrl: String, apiKey: String, model: String, existingTags: List<String>): VideoAnalysisResult {
                 seenExistingTagsCalls += existingTags
-                return if (youtubeUrl.contains("ObsidianClip2")) {
+                return if (youtubeUrl.contains("Obsidian123")) {
                     VideoAnalysisResult.Success(
                         GeminiVideoAnalysis(
                             title = "Obsidian Markdown Tips",
@@ -375,26 +375,26 @@ class Phase2IntakePipelineTest {
         val backupManager = BackupManager(repository, manager)
 
         // First real upload must not receive sample preview tags; second upload must receive real saved tags
-        val queued = manager.intakeLink("https://youtu.be/RaycastClip1") as IntakeEnqueueResult.Queued
+        val queued = manager.intakeLink("https://youtu.be/Raycast1234") as IntakeEnqueueResult.Queued
         assertEquals(ProcessOutcome.Done, manager.processClip(queued.clip.id))
         assertEquals(emptyList<String>(), seenExistingTagsCalls.first())
 
-        val queued2 = manager.intakeLink("https://youtu.be/ObsidianClip2") as IntakeEnqueueResult.Queued
+        val queued2 = manager.intakeLink("https://youtu.be/Obsidian123") as IntakeEnqueueResult.Queued
         assertEquals(ProcessOutcome.Done, manager.processClip(queued2.clip.id))
         assertTrue("launcher" in seenExistingTagsCalls.last())
         assertTrue("ai-tools" in seenExistingTagsCalls.last())
         val ftsHits = repository.searchFtsIds("Rayca")
-        assertTrue(ftsHits.contains("youtube:RaycastClip1"))
+        assertTrue(ftsHits.contains("youtube:Raycast1234"))
 
         val allClips = repository.listAllClips()
         val semanticHits = searchEngine.hybridSearch(allClips, "paste manager")
-        assertTrue(semanticHits.any { it.id == "youtube:RaycastClip1" })
+        assertTrue(semanticHits.any { it.id == "youtube:Raycast1234" })
         val ragReply = searchEngine.askQuestion(allClips, "what app helps with paste manager?")
         assertTrue(ragReply.usedGemini)
-        assertEquals("youtube:RaycastClip1", ragReply.citedClips.first().id)
+        assertEquals("youtube:Raycast1234", ragReply.citedClips.first().id)
 
         repository.updateClipDetails(
-            "youtube:RaycastClip1",
+            "youtube:Raycast1234",
             ClipEditDraft(
                 title = "Raycast Pro Workflows",
                 summary = "Fast mac launcher",
@@ -403,7 +403,7 @@ class Phase2IntakePipelineTest {
             ),
         )
         repository.mergeTagAcrossClips("ai-tools", "productivity")
-        val edited = repository.findByCanonicalId("youtube:RaycastClip1")!!
+        val edited = repository.findByCanonicalId("youtube:Raycast1234")!!
         assertEquals("Raycast Pro Workflows", edited.title)
         assertTrue("productivity" in edited.tags)
 
@@ -503,12 +503,12 @@ class Phase2IntakePipelineTest {
             clockMs = { fakeNowMs },
         )
 
-        val q = manager.intakeLink("https://youtu.be/QuotaClip1") as IntakeEnqueueResult.Queued
+        val q = manager.intakeLink("https://youtu.be/QuotaClip11") as IntakeEnqueueResult.Queued
         repository.markStatus(q.clip.id, ClipIntakeStatus.ANALYZING)
         scheduledImmediate.clear()
         assertEquals(1, manager.resumePendingJobs())
-        assertEquals(listOf("youtube:QuotaClip1"), scheduledImmediate)
-        assertEquals(ClipIntakeStatus.QUEUED, repository.findByCanonicalId("youtube:QuotaClip1")!!.intakeStatus)
+        assertEquals(listOf("youtube:QuotaClip11"), scheduledImmediate)
+        assertEquals(ClipIntakeStatus.QUEUED, repository.findByCanonicalId("youtube:QuotaClip11")!!.intakeStatus)
 
         // recoverStuckJobs skips fresh ANALYZING jobs and rescues jobs > 25m old.
         repository.markStatus(q.clip.id, ClipIntakeStatus.ANALYZING)
@@ -518,13 +518,13 @@ class Phase2IntakePipelineTest {
         assertEquals(0, manager.recoverStuckJobs())
         fakeNowMs += 30L * 60L * 1_000L
         assertEquals(1, manager.recoverStuckJobs())
-        assertEquals(listOf("youtube:QuotaClip1"), scheduledImmediate)
+        assertEquals(listOf("youtube:QuotaClip11"), scheduledImmediate)
 
         assertEquals(ProcessOutcome.RetryLater(DownloadErrorKind.GEMINI_QUOTA), manager.processClip(q.clip.id))
-        assertEquals(ClipIntakeStatus.WAITING_QUOTA, repository.findByCanonicalId("youtube:QuotaClip1")!!.intakeStatus)
+        assertEquals(ClipIntakeStatus.WAITING_QUOTA, repository.findByCanonicalId("youtube:QuotaClip11")!!.intakeStatus)
 
         manager.markGaveUp(q.clip.id, DownloadErrorKind.GEMINI_QUOTA)
-        val gaveUp = repository.findByCanonicalId("youtube:QuotaClip1")!!
+        val gaveUp = repository.findByCanonicalId("youtube:QuotaClip11")!!
         assertEquals(ClipIntakeStatus.FAILED, gaveUp.intakeStatus)
         assertEquals(DownloadErrorKind.GEMINI_QUOTA, gaveUp.errorKind)
 
@@ -589,5 +589,52 @@ class Phase2IntakePipelineTest {
         }
         assertTrue(repository.findByCanonicalId("youtube:Undo1")!!.tags.contains("alpha"))
         assertTrue(repository.findByCanonicalId("youtube:Undo2")!!.tags.contains("alpha"))
+    }
+
+    @Test
+    fun shareLinkResolvesRedirectAndDeduplicatesAgainstDirectReelUrl(): Unit = runBlocking {
+        val onlineNet = object : NetworkStatusProvider {
+            override fun isOnline(): Boolean = true
+            override fun isUnmetered(): Boolean = true
+        }
+        val unusedDownloader = object : MediaDownloader {
+            override suspend fun currentVersion(): String = "2026.01.01"
+            override suspend fun updateBinary(): DownloaderUpdateResult = DownloaderUpdateResult.AlreadyUpToDate("2026.01.01")
+            override suspend fun downloadTempMp4(url: String, canonicalId: String, cookiesContent: String?) =
+                TempVideoDownload("", false)
+            override fun clearTempCache() {}
+        }
+        val unusedAnalyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(youtubeUrl: String, apiKey: String, model: String, existingTags: List<String>) =
+                error("Unused")
+            override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>) =
+                error("Unused")
+        }
+        val manager = ClipIntakeManager(
+            repository = repository,
+            downloader = unusedDownloader,
+            videoAnalyzer = unusedAnalyzer,
+            preferences = preferences,
+            networkStatus = onlineNet,
+            workScheduler = WorkScheduler { _, _ -> },
+            shareRedirectResolver = { shareUrl ->
+                if (shareUrl == "https://www.instagram.com/share/TokenResolve1/") {
+                    "https://www.instagram.com/reel/ResolvedAbC/?igsh=xyz"
+                } else {
+                    null
+                }
+            },
+        )
+
+        val first = manager.intakeLink("https://www.instagram.com/share/TokenResolve1/") as IntakeEnqueueResult.Queued
+        assertEquals("instagram:ResolvedAbC", first.clip.canonicalId)
+        assertEquals("https://www.instagram.com/reel/ResolvedAbC/", first.clip.sourceUrl)
+
+        val second = manager.intakeLink("https://instagram.com/reel/ResolvedAbC/") as IntakeEnqueueResult.Duplicate
+        assertEquals(first.clip.id, second.existingClip.id)
+
+        // When redirect returns null (blocked/timeout), fallback keeps instagram:share_<token>.
+        val fallback = manager.intakeLink("https://www.instagram.com/share/TokenBlocked2/") as IntakeEnqueueResult.Queued
+        assertEquals("instagram:share_TokenBlocked2", fallback.clip.canonicalId)
     }
 }

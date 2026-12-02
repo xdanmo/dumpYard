@@ -2,7 +2,6 @@
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <share-target android:targetClass="io.github.xdanmo.dumpyard.share.ShareReceiverActivity">
         <data android:mimeType="text/plain" />
-        <data android:mimeType="text/*" />
         <category android:name="io.github.xdanmo.dumpyard.SHARE_TARGET" />
     </share-target>
 </shortcuts>

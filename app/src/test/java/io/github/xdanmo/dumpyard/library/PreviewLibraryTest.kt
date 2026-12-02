@@ -28,13 +28,13 @@ class PreviewLibraryTest {
         assertEquals("instagram:share_Token1234", igShareToken.canonicalId)
         assertEquals("https://www.instagram.com/share/Token1234/", igShareToken.normalizedUrl)
 
-        val ytShort = parseClipLink("https://www.youtube.com/shorts/abcDEF123?feature=share") as ClipLinkStatus.Ready
-        val ytWatch = parseClipLink("https://m.youtube.com/watch?si=abc&v=abcDEF123") as ClipLinkStatus.Ready
-        val ytShortHost = parseClipLink("https://youtu.be/abcDEF123?t=5") as ClipLinkStatus.Ready
+        val ytShort = parseClipLink("https://www.youtube.com/shorts/abcDEF12345?feature=share") as ClipLinkStatus.Ready
+        val ytWatch = parseClipLink("https://m.youtube.com/watch?si=abc&v=abcDEF12345") as ClipLinkStatus.Ready
+        val ytShortHost = parseClipLink("https://youtu.be/abcDEF12345?t=5") as ClipLinkStatus.Ready
         assertEquals(ClipKind.Short, ytShort.kind)
         assertEquals(ClipKind.Video, ytWatch.kind)
         assertEquals(ClipKind.Video, ytShortHost.kind)
-        assertEquals("youtube:abcDEF123", ytShort.canonicalId)
+        assertEquals("youtube:abcDEF12345", ytShort.canonicalId)
         assertEquals(ytShort.canonicalId, ytWatch.canonicalId)
         assertEquals(ytShort.canonicalId, ytShortHost.canonicalId)
 
@@ -43,8 +43,9 @@ class PreviewLibraryTest {
         assertTrue(parseClipLink("https://instagram.com/reel/") is ClipLinkStatus.Unsupported)
         assertTrue(parseClipLink("https://instagram.com/reel/Cx2k9 extra") is ClipLinkStatus.Unsupported)
 
-        val post = parseClipLink("https://www.instagram.com/p/C9abc123/") as ClipLinkStatus.Unsupported
-        assertTrue(post.reason.contains("posts", ignoreCase = true))
+        val post = parseClipLink("https://www.instagram.com/p/C9abc123/") as ClipLinkStatus.Ready
+        assertEquals("instagram:C9abc123", post.canonicalId)
+        assertEquals("https://www.instagram.com/p/C9abc123/", post.normalizedUrl)
 
         val story = parseClipLink("https://www.instagram.com/stories/user/12345/") as ClipLinkStatus.Unsupported
         assertTrue(story.reason.contains("Stories", ignoreCase = true))
@@ -63,8 +64,8 @@ class PreviewLibraryTest {
         val raw = "Check out this tip! https://www.instagram.com/reel/AbC_987/?igsh=xyz #ai"
         assertEquals("https://www.instagram.com/reel/AbC_987/?igsh=xyz", extractShareUrl(raw))
 
-        val wrapped = "Watch this (https://www.youtube.com/shorts/abcDEF123?si=1)!"
-        assertEquals("https://www.youtube.com/shorts/abcDEF123?si=1", extractShareUrl(wrapped))
+        val wrapped = "Watch this (https://www.youtube.com/shorts/abcDEF12345?si=1)!"
+        assertEquals("https://www.youtube.com/shorts/abcDEF12345?si=1", extractShareUrl(wrapped))
     }
 
     @Test

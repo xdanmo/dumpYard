@@ -37,13 +37,13 @@ class GeminiVideoAnalyzerTest {
 
         val analyzer = GeminiVideoAnalyzer(transport, pollDelayMs = 1L)
         val result = analyzer.analyzeYouTubeUrl(
-            "https://www.youtube.com/watch?v=abc123456",
+            "https://www.youtube.com/watch?v=abc12345678",
             "AIzaSyTestKey1234",
             "gemini-flash-latest",
             existingTags = listOf("focus", "habits"),
         )
 
-        assertTrue(sentPayload.contains("https://www.youtube.com/watch?v=abc123456"))
+        assertTrue(sentPayload.contains("https://www.youtube.com/watch?v=abc12345678"))
         assertTrue(sentPayload.contains("mentioned_items"))
         assertTrue(sentPayload.contains("existing_tags"))
         assertTrue(sentPayload.contains("focus, habits"))
@@ -121,7 +121,7 @@ class GeminiVideoAnalyzerTest {
                 TransportResponse(401, """{"error":{"message":"Invalid key $secretKey"}}""")
             override fun uploadFileBytes(uploadUrl: String, file: File) = TransportResponse(500, "{}")
         }
-        val authRes = GeminiVideoAnalyzer(authTransport).analyzeYouTubeUrl("https://www.youtube.com/watch?v=abc123456", secretKey, "gemini-flash-latest")
+        val authRes = GeminiVideoAnalyzer(authTransport).analyzeYouTubeUrl("https://www.youtube.com/watch?v=abc12345678", secretKey, "gemini-flash-latest")
         assertTrue(authRes is VideoAnalysisResult.Failure)
         assertEquals(DownloadErrorKind.GEMINI_AUTH, (authRes as VideoAnalysisResult.Failure).errorKind)
         assertFalse(authRes.canFallbackDownload)
@@ -132,7 +132,7 @@ class GeminiVideoAnalyzerTest {
                 TransportResponse(400, """{"error":{"message":"Cannot access video URL"}}""")
             override fun uploadFileBytes(uploadUrl: String, file: File) = TransportResponse(500, "{}")
         }
-        val ytFallback = GeminiVideoAnalyzer(fallbackTransport).analyzeYouTubeUrl("https://www.youtube.com/watch?v=abc123456", secretKey, "gemini-flash-latest")
+        val ytFallback = GeminiVideoAnalyzer(fallbackTransport).analyzeYouTubeUrl("https://www.youtube.com/watch?v=abc12345678", secretKey, "gemini-flash-latest")
         assertTrue((ytFallback as VideoAnalysisResult.Failure).canFallbackDownload)
 
         val timeoutTransport = object : GeminiMediaTransport {
@@ -140,7 +140,7 @@ class GeminiVideoAnalyzerTest {
                 throw SocketTimeoutException("timeout $secretKey")
             override fun uploadFileBytes(uploadUrl: String, file: File) = TransportResponse(500, "{}")
         }
-        val netRes = GeminiVideoAnalyzer(timeoutTransport).analyzeYouTubeUrl("https://www.youtube.com/watch?v=abc123456", secretKey, "gemini-flash-latest")
+        val netRes = GeminiVideoAnalyzer(timeoutTransport).analyzeYouTubeUrl("https://www.youtube.com/watch?v=abc12345678", secretKey, "gemini-flash-latest")
         assertEquals(DownloadErrorKind.NETWORK, (netRes as VideoAnalysisResult.Failure).errorKind)
         assertFalse(netRes.message.contains(secretKey))
     }
@@ -162,7 +162,7 @@ class GeminiVideoAnalyzerTest {
         }
 
         val analyzer = GeminiVideoAnalyzer(transport, pollDelayMs = 1L, backoffDelaysMs = listOf(1L, 1L))
-        val result = analyzer.analyzeYouTubeUrl("https://www.youtube.com/watch?v=abc123456", "AIzaSyTestKey1234", "gemini-flash-latest")
+        val result = analyzer.analyzeYouTubeUrl("https://www.youtube.com/watch?v=abc12345678", "AIzaSyTestKey1234", "gemini-flash-latest")
 
         assertTrue(result is VideoAnalysisResult.Success)
         val analysis = (result as VideoAnalysisResult.Success).analysis
@@ -240,7 +240,7 @@ class GeminiVideoAnalyzerTest {
             override fun uploadFileBytes(uploadUrl: String, file: File) = TransportResponse(500, "{}")
         }
         val res = GeminiVideoAnalyzer(transport, backoffDelaysMs = listOf(1L)).analyzeYouTubeUrl(
-            "https://www.youtube.com/watch?v=abc12345678",
+            "https://www.youtube.com/watch?v=abc1234567878",
             "AIzaSyTestKey1234",
             "gemini-flash-latest",
         )

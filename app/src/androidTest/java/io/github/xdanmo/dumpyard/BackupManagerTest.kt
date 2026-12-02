@@ -63,11 +63,11 @@ class BackupManagerTest {
     fun v3RoundTripExportsCompleteFieldsPreservesMatchingEmbeddingsAndClearsMismatchedModel(): Unit = runBlocking {
         val vec768 = FloatArray(GeminiEmbedder.EMBEDDING_DIM) { if (it == 0) 1f else 0f }.toBlob()
         val existing = ClipEntity(
-            id = "youtube:RoundTrip1",
-            canonicalId = "youtube:RoundTrip1",
+            id = "youtube:RoundTrip11",
+            canonicalId = "youtube:RoundTrip11",
             platform = "YOUTUBE",
             kind = "Short",
-            normalizedUrl = "https://www.youtube.com/shorts/RoundTrip1",
+            normalizedUrl = "https://www.youtube.com/shorts/RoundTrip11",
             intakeStatus = ClipIntakeStatus.READY.name,
             createdAtMs = 1000L,
             updatedAtMs = 2000L,
@@ -106,7 +106,7 @@ class BackupManagerTest {
         repository.clearAllClips()
         val reimported = manager.importFromZip(ByteArrayInputStream(zipBytes))
         assertEquals(1, reimported.importedCount)
-        val saved = repository.findEntityById("youtube:RoundTrip1")!!
+        val saved = repository.findEntityById("youtube:RoundTrip11")!!
         assertEquals(GeminiEmbedder.EMBEDDING_MODEL, saved.embeddingModel)
         assertNotNull(saved.embedding)
 
@@ -115,7 +115,7 @@ class BackupManagerTest {
         val mismatchZip = zipOf(BackupManager.ARCHIVE_ENTRY_NAME to root.toString())
         repository.clearAllClips()
         manager.importFromZip(ByteArrayInputStream(mismatchZip))
-        val cleared = repository.findEntityById("youtube:RoundTrip1")!!
+        val cleared = repository.findEntityById("youtube:RoundTrip11")!!
         assertNull(cleared.embedding)
         assertNull(cleared.embeddingModel)
         assertTrue(scheduler.backfillCalls >= 1)
@@ -127,11 +127,11 @@ class BackupManagerTest {
         assertTrue(
             repository.insertNewSave(
                 ClipEntity(
-                    id = "youtube:Initial1",
-                    canonicalId = "youtube:Initial1",
+                    id = "youtube:Initial1111",
+                    canonicalId = "youtube:Initial1111",
                     platform = "YOUTUBE",
                     kind = "Short",
-                    normalizedUrl = "https://www.youtube.com/shorts/Initial1",
+                    normalizedUrl = "https://www.youtube.com/shorts/Initial1111",
                     intakeStatus = ClipIntakeStatus.READY.name,
                     createdAtMs = 1L,
                     updatedAtMs = 1L,
@@ -146,7 +146,7 @@ class BackupManagerTest {
 
         // 1. Newer format_version aborts cleanly
         val futureZip = zipOf(
-            BackupManager.ARCHIVE_ENTRY_NAME to """{"format_version":99,"clips":[{"normalized_url":"https://www.youtube.com/shorts/Future1","summary":"x"}]}""",
+            BackupManager.ARCHIVE_ENTRY_NAME to """{"format_version":99,"clips":[{"normalized_url":"https://www.youtube.com/shorts/Future11111","summary":"x"}]}""",
         )
         try {
             manager.importFromZip(ByteArrayInputStream(futureZip))
@@ -154,7 +154,7 @@ class BackupManagerTest {
         } catch (e: IllegalStateException) {
             assertTrue(e.message!!.contains("newer version", ignoreCase = true))
         }
-        assertNull(repository.findByCanonicalId("youtube:Future1"))
+        assertNull(repository.findByCanonicalId("youtube:Future11111"))
 
         // 2. Non-exact entry rejected for v3
         val nestedEntryZip = zipOf(
@@ -206,21 +206,21 @@ class BackupManagerTest {
         assertEquals(BackupManager.MAX_TITLE_CHARS, valid.title.length)
         assertEquals(20, repository.findByCanonicalId("instagram:ValidReel1")!!.tags.size)
 
-        // 4. Snapshot restore brings library back to pre-import [Initial1] only
+        // 4. Snapshot restore brings library back to pre-import [Initial1111] only
         manager.restoreSnapshot(importRes.snapshotPath!!)
-        assertNotNull(repository.findEntityById("youtube:Initial1"))
+        assertNotNull(repository.findEntityById("youtube:Initial1111"))
         assertNull(repository.findEntityById("instagram:ValidReel1"))
 
         // 5. Corrupt JSON mid-array rolls back transaction completely
         val corruptZip = zipOf(
-            BackupManager.ARCHIVE_ENTRY_NAME to """{"format_version":3,"clips":[{"normalized_url":"https://youtu.be/RollBack1","title":"Half","summary":"Valid row"},{BROKEN_JSON""",
+            BackupManager.ARCHIVE_ENTRY_NAME to """{"format_version":3,"clips":[{"normalized_url":"https://youtu.be/RollBack111","title":"Half","summary":"Valid row"},{BROKEN_JSON""",
         )
         try {
             manager.importFromZip(ByteArrayInputStream(corruptZip))
             fail("Expected parse failure")
         } catch (_: Throwable) {
         }
-        assertNull(repository.findEntityById("youtube:RollBack1"))
+        assertNull(repository.findEntityById("youtube:RollBack111"))
         assertEquals(1, repository.countClips())
     }
 
@@ -250,11 +250,11 @@ class BackupManagerTest {
         assertTrue(
             repository.insertNewSave(
                 ClipEntity(
-                    id = "youtube:SnapKeep1",
-                    canonicalId = "youtube:SnapKeep1",
+                    id = "youtube:SnapKeep111",
+                    canonicalId = "youtube:SnapKeep111",
                     platform = "YOUTUBE",
                     kind = "Short",
-                    normalizedUrl = "https://www.youtube.com/shorts/SnapKeep1",
+                    normalizedUrl = "https://www.youtube.com/shorts/SnapKeep111",
                     intakeStatus = ClipIntakeStatus.READY.name,
                     createdAtMs = 1L,
                     updatedAtMs = 1L,
