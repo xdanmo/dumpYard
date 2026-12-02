@@ -29,4 +29,4 @@ Local-first Android app for saving public Instagram Reels, YouTube Shorts, and Y
 
 ## License & third-party notices
 
-MIT License — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (`yt-dlp` Unlicense, `youtubedl-android` GPLv3, AndroidX / Jetpack Compose / Room / WorkManager / Koin Apache-2.0).
+GNU General Public License v3.0 (GPLv3) — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (`yt-dlp` Unlicense, `youtubedl-android` GPLv3, AndroidX / Jetpack Compose / Room / WorkManager / Koin Apache-2.0).
