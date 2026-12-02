@@ -1,0 +1,49 @@
+package io.github.xdanmo.dumpyard.di
+
+import io.github.xdanmo.dumpyard.ai.GeminiChatClient
+import io.github.xdanmo.dumpyard.ai.GeminiEmbedder
+import io.github.xdanmo.dumpyard.ai.GeminiKeyTester
+import io.github.xdanmo.dumpyard.ai.GeminiVideoAnalyzer
+import io.github.xdanmo.dumpyard.ai.LibraryChatClient
+import io.github.xdanmo.dumpyard.ai.TextEmbedder
+import io.github.xdanmo.dumpyard.ai.VideoAnalyzer
+import io.github.xdanmo.dumpyard.backup.BackupManager
+import io.github.xdanmo.dumpyard.data.ClipRepository
+import io.github.xdanmo.dumpyard.data.DumpYardDatabase
+import io.github.xdanmo.dumpyard.downloader.MediaDownloader
+import io.github.xdanmo.dumpyard.downloader.YtDlpDownloader
+import io.github.xdanmo.dumpyard.library.LibraryViewModel
+import io.github.xdanmo.dumpyard.queue.AndroidNetworkStatusProvider
+import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
+import io.github.xdanmo.dumpyard.queue.NetworkStatusProvider
+import io.github.xdanmo.dumpyard.queue.WorkManagerScheduler
+import io.github.xdanmo.dumpyard.queue.WorkScheduler
+import io.github.xdanmo.dumpyard.search.LibrarySearchEngine
+import io.github.xdanmo.dumpyard.settings.AppPreferences
+import io.github.xdanmo.dumpyard.settings.KeyVault
+import io.github.xdanmo.dumpyard.ui.settings.SettingsViewModel
+import io.github.xdanmo.dumpyard.ui.setup.SetupViewModel
+import org.koin.android.ext.koin.androidContext
+import org.koin.core.module.dsl.viewModel
+import org.koin.dsl.module
+
+val appModule = module {
+    single { KeyVault(androidContext()) }
+    single { AppPreferences(androidContext(), get()) }
+    single { GeminiKeyTester() }
+    single<VideoAnalyzer> { GeminiVideoAnalyzer() }
+    single<TextEmbedder> { GeminiEmbedder() }
+    single<LibraryChatClient> { GeminiChatClient() }
+    single { DumpYardDatabase.create(androidContext()) }
+    single { get<DumpYardDatabase>().clipDao() }
+    single { ClipRepository(get(), get()) }
+    single<MediaDownloader> { YtDlpDownloader(androidContext()) }
+    single<NetworkStatusProvider> { AndroidNetworkStatusProvider(androidContext()) }
+    single<WorkScheduler> { WorkManagerScheduler(androidContext(), get()) }
+    single { ClipIntakeManager(get(), get(), get(), get(), get(), get(), get()) }
+    single { LibrarySearchEngine(get(), get(), get(), get(), get()) }
+    single { BackupManager(get(), get()) }
+    viewModel { LibraryViewModel(get(), get(), get()) }
+    viewModel { SetupViewModel(get(), get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get(), get()) }
+}

@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.dumpyard"
+    namespace = "io.github.xdanmo.dumpyard"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.example.dumpyard"
+        applicationId = "io.github.xdanmo.dumpyard"
         minSdk = 29
         targetSdk = 36
         versionCode = 1
@@ -42,7 +42,7 @@ android {
         buildConfig = true
     }
     sourceSets {
-        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+        getByName("androidTest").assets.directories.add("$projectDir/schemas")
     }
 }
 
