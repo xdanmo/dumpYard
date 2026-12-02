@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -53,8 +55,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.dumpyard.data.ClipEditDraft
+import com.example.dumpyard.data.ClipIntakeStatus
 import com.example.dumpyard.library.SavedClip
 import com.example.dumpyard.library.answerFromLibrary
+import com.example.dumpyard.search.AskAnswerResult
 import com.example.dumpyard.ui.common.AdaptiveContentBox
 import com.example.dumpyard.ui.common.AppIcon
 import com.example.dumpyard.ui.common.AppIconKind
@@ -72,12 +77,14 @@ import com.example.dumpyard.ui.theme.TextMuted
 import com.example.dumpyard.ui.theme.TextPrimary
 import com.example.dumpyard.ui.theme.TextSecondary
 import com.example.dumpyard.ui.theme.ThumbSlate
+import kotlinx.coroutines.launch
 
 private data class AskTurn(
     val prompt: String,
     val answer: String,
-    val sourceClip: SavedClip?,
+    val citedClips: List<SavedClip>,
     val suggestions: List<String> = emptyList(),
+    val usedGemini: Boolean = false,
 )
 
 private val STARTER_PROMPTS = listOf(
@@ -92,21 +99,38 @@ fun AskScreen(
     clips: List<SavedClip>,
     initialPrompt: String?,
     onBack: () -> Unit,
+    onAskQuestion: (suspend (question: String, historySummary: String, contextClip: SavedClip?) -> AskAnswerResult)? = null,
+    onRetryClip: (String) -> Unit = {},
+    onReanalyzeClip: (String) -> Unit = {},
+    onSaveClipEdits: (String, ClipEditDraft) -> Unit = { _, _ -> },
+    onRemoveClip: ((SavedClip) -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+
+    fun localTurn(question: String, contextClip: SavedClip?): AskTurn {
+        val (reply, source) = answerFromLibrary(clips, question, contextClip)
+        val chips = if (source != null && !source.sourceUrl.isNullOrBlank() &&
+            !question.contains("link", ignoreCase = true)
+        ) {
+            listOf("Show the link")
+        } else {
+            emptyList()
+        }
+        return AskTurn(prompt = question, answer = reply, citedClips = listOfNotNull(source), suggestions = chips)
+    }
+
     val turns = remember {
         mutableStateListOf<AskTurn>().apply {
-            if (!initialPrompt.isNullOrBlank()) {
-                val promptText = initialPrompt.trim()
-                val (reply, source) = answerFromLibrary(clips, promptText)
-                val chips = if (source?.id == "bg-remover") listOf("Show the link", "Alternatives") else emptyList()
-                add(AskTurn(prompt = promptText, answer = reply, sourceClip = source, suggestions = chips))
+            if (!initialPrompt.isNullOrBlank() && onAskQuestion == null) {
+                add(localTurn(initialPrompt.trim(), null))
             }
         }
     }
     var composerText by rememberSaveable { mutableStateOf("") }
+    var isThinking by remember { mutableStateOf(false) }
     var inspectingClipId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingAutoScroll by remember { mutableStateOf(turns.isNotEmpty()) }
     val inspectingClip = remember(clips, inspectingClipId) {
@@ -115,33 +139,52 @@ fun AskScreen(
 
     fun submitQuestion(question: String) {
         val clean = question.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty() || isThinking) return
         focusManager.clearFocus()
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val (reply, source) = answerFromLibrary(
-            clips = clips,
-            question = clean,
-            contextClip = turns.lastOrNull()?.sourceClip,
-        )
-        val chips = if (source != null && source.alternatives.isNotEmpty() &&
-            !clean.contains("alternative", ignoreCase = true) &&
-            !clean.contains("link", ignoreCase = true)
-        ) {
-            listOf("Show the link", "Alternatives")
-        } else {
-            emptyList()
+        val contextClip = turns.lastOrNull()?.citedClips?.firstOrNull()
+
+        if (onAskQuestion == null) {
+            turns.add(localTurn(clean, contextClip))
+            pendingAutoScroll = true
+            return
         }
-        turns.add(AskTurn(prompt = clean, answer = reply, sourceClip = source, suggestions = chips))
-        pendingAutoScroll = true
+
+        val history = turns.takeLast(3).joinToString("\n") { "Q: ${it.prompt}\nA: ${it.answer}" }
+        isThinking = true
+        scope.launch {
+            val res = runCatching { onAskQuestion(clean, history, contextClip) }.getOrNull()
+            isThinking = false
+            if (res != null) {
+                turns.add(
+                    AskTurn(
+                        prompt = clean,
+                        answer = res.answer,
+                        citedClips = res.citedClips,
+                        suggestions = res.suggestions,
+                        usedGemini = res.usedGemini,
+                    ),
+                )
+            } else {
+                turns.add(localTurn(clean, contextClip))
+            }
+            pendingAutoScroll = true
+        }
     }
 
-    LaunchedEffect(pendingAutoScroll, scrollState.maxValue) {
-        if (!pendingAutoScroll || turns.isEmpty()) return@LaunchedEffect
-        // Wait for layout/IME resize to commit updated maxValue before scrolling to the newest turn.
+    LaunchedEffect(initialPrompt) {
+        val clean = initialPrompt?.trim().orEmpty()
+        if (clean.isNotEmpty() && onAskQuestion != null && turns.isEmpty()) {
+            submitQuestion(clean)
+        }
+    }
+
+    LaunchedEffect(pendingAutoScroll, scrollState.maxValue, isThinking) {
+        if (!pendingAutoScroll && !isThinking) return@LaunchedEffect
         withFrameNanos { }
         val target = scrollState.maxValue
         scrollState.animateScrollTo(target)
-        if (scrollState.maxValue == target) {
+        if (scrollState.maxValue == target && !isThinking) {
             pendingAutoScroll = false
         }
     }
@@ -189,8 +232,7 @@ fun AskScreen(
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-
-                if (turns.isEmpty()) {
+                if (turns.isEmpty() && !isThinking) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -209,7 +251,7 @@ fun AskScreen(
                                 color = TextPrimary,
                             )
                             Text(
-                                text = "Matches saved summaries, tools, and action notes offline in preview mode without inventing links outside your library.",
+                                text = "Searches saved titles, descriptions, mentioned items, and tags via FTS + embeddings, with offline keyword fallback.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
@@ -266,13 +308,20 @@ fun AskScreen(
                             }
                         }
 
-                        Text(
-                            text = turn.answer,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = turn.answer,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                            Text(
+                                text = if (turn.usedGemini) "Grounded in saved library · Gemini" else "Offline local library match",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                            )
+                        }
 
-                        turn.sourceClip?.let { source ->
+                        turn.citedClips.forEach { source ->
                             SourceClipCard(
                                 clip = source,
                                 onClick = { inspectingClipId = source.id },
@@ -307,6 +356,25 @@ fun AskScreen(
                             }
                         }
                     }
+
+                    if (isThinking) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 1.5.dp,
+                                color = Accent,
+                            )
+                            Text(
+                                text = "Searching your saved clips…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -335,9 +403,11 @@ fun AskScreen(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
                         onSend = {
-                            val sent = composerText
-                            composerText = ""
-                            submitQuestion(sent)
+                            if (!isThinking && composerText.isNotBlank()) {
+                                val sent = composerText
+                                composerText = ""
+                                submitQuestion(sent)
+                            }
                         },
                     ),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -356,7 +426,7 @@ fun AskScreen(
                         inner()
                     },
                 )
-                val canSend = composerText.isNotBlank()
+                val canSend = composerText.isNotBlank() && !isThinking
                 Surface(
                     onClick = {
                         val sent = composerText
@@ -391,6 +461,19 @@ fun AskScreen(
             onAskAbout = {
                 inspectingClipId = null
                 submitQuestion(clip.title)
+            },
+            onRetry = if (clip.intakeStatus == ClipIntakeStatus.FAILED || clip.intakeStatus == ClipIntakeStatus.WAITING_QUOTA) {
+                { onRetryClip(clip.id) }
+            } else {
+                null
+            },
+            onReanalyze = { onReanalyzeClip(clip.id) },
+            onSaveEdits = { draft -> onSaveClipEdits(clip.id, draft) },
+            onRemove = onRemoveClip?.let { rem ->
+                {
+                    inspectingClipId = null
+                    rem(clip)
+                }
             },
         )
     }
@@ -444,15 +527,15 @@ private fun SourceClipCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    clip.category?.let { cat ->
+                    clip.tags.firstOrNull()?.let { tag ->
                         Text(
-                            text = cat.label,
+                            text = tag,
                             style = MaterialTheme.typography.labelMedium,
                             color = TextSecondary,
                         )
                     }
                     Text(
-                        text = if (clip.category != null) "· ${clip.timeLabel}" else clip.timeLabel,
+                        text = if (clip.tags.isNotEmpty()) "· ${clip.timeLabel}" else clip.timeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted,
                     )

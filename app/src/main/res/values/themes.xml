@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.DumpYard" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#141415</item>
+        <item name="android:windowBackground">#000000</item>
     </style>
 
     <style name="Theme.DumpYard.ShareReceiver" parent="android:Theme.Translucent.NoTitleBar">

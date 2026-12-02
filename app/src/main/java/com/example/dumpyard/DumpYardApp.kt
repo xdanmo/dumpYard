@@ -1,6 +1,10 @@
 package com.example.dumpyard
 
 import android.app.Application
+import android.content.Intent
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.example.dumpyard.di.appModule
 import com.example.dumpyard.queue.ClipIntakeManager
 import kotlinx.coroutines.CoroutineScope
@@ -20,13 +24,32 @@ class DumpYardApp : Application() {
             androidContext(this@DumpYardApp)
             modules(appModule)
         }
-        // Non-blocking background version check & weekly yt-dlp update when due.
+        // Non-blocking Direct Share shortcut, temp cleanup, stuck-job recovery & yt-dlp checks.
         appScope.launch {
+            publishShareShortcut()
             runCatching {
                 val intakeManager: ClipIntakeManager = get()
+                intakeManager.clearTempMediaCache()
+                intakeManager.resumePendingJobs()
                 intakeManager.refreshDownloaderVersion()
                 intakeManager.checkWeeklyUpdateIfDue()
             }
+        }
+    }
+
+    private fun publishShareShortcut() {
+        runCatching {
+            val shortcut = ShortcutInfoCompat.Builder(this, "save_to_dumpyard")
+                .setShortLabel("Save to dumpYard")
+                .setLongLabel("Fetch & save Reel or Short")
+                .setIcon(IconCompat.createWithResource(this, R.mipmap.ic_launcher))
+                .setCategories(setOf("com.example.dumpyard.SHARE_TARGET"))
+                .setLongLived(true)
+                .setIntent(
+                    Intent(this, MainActivity::class.java).setAction(Intent.ACTION_VIEW),
+                )
+                .build()
+            ShortcutManagerCompat.pushDynamicShortcut(this, shortcut)
         }
     }
 }

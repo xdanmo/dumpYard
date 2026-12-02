@@ -22,13 +22,15 @@ import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.dumpyard.ai.GeminiKeyTester
+import com.example.dumpyard.ai.GeminiVideoAnalysis
 import com.example.dumpyard.ai.HttpOutcome
+import com.example.dumpyard.ai.VideoAnalysisResult
+import com.example.dumpyard.ai.VideoAnalyzer
 import com.example.dumpyard.data.ClipRepository
 import com.example.dumpyard.data.DumpYardDatabase
 import com.example.dumpyard.downloader.DownloaderUpdateResult
-import com.example.dumpyard.downloader.MediaDownloadResult
 import com.example.dumpyard.downloader.MediaDownloader
-import com.example.dumpyard.downloader.VideoMetadata
+import com.example.dumpyard.downloader.TempVideoDownload
 import com.example.dumpyard.library.LibraryViewModel
 import com.example.dumpyard.queue.ClipIntakeManager
 import com.example.dumpyard.queue.NetworkStatusProvider
@@ -71,8 +73,7 @@ class EndToEndFlowTest {
         context = InstrumentationRegistry.getInstrumentation().targetContext
         context.getSharedPreferences(KeyVault.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(AppPreferences.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
-        context.deleteDatabase(DumpYardDatabase.DB_NAME)
-        db = Room.inMemoryDatabaseBuilder(context, DumpYardDatabase.DB_NAME.let { DumpYardDatabase::class.java }).build()
+        db = Room.inMemoryDatabaseBuilder(context, DumpYardDatabase::class.java).build()
         keyVault = KeyVault(context)
         preferences = AppPreferences(context, keyVault)
     }
@@ -162,6 +163,7 @@ class EndToEndFlowTest {
         rule.waitUntil(3000) {
             rule.onAllNodesWithText("Verified").fetchSemanticsNodes().isNotEmpty()
         }
+        rule.onNodeWithText("Continue").performScrollTo()
         rule.onNodeWithText("Continue").performClick()
         rule.waitUntil(3000) { completed }
         assertTrue(preferences.hasKey.value)
@@ -216,16 +218,24 @@ class EndToEndFlowTest {
         val fakeDownloader = object : MediaDownloader {
             override suspend fun currentVersion(): String = "2026.01.01"
             override suspend fun updateBinary(): DownloaderUpdateResult = DownloaderUpdateResult.AlreadyUpToDate("2026.01.01")
-            override suspend fun fetchMetadata(url: String, cookiesContent: String?) = VideoMetadata(
-                title = "Fetched Clip", caption = null, uploader = null, hashtags = emptyList(), durationSec = null, uploadDate = null, thumbnailUrl = null,
-            )
-            override suspend fun downloadSmallMp4(url: String, canonicalId: String, cookiesContent: String?) =
-                MediaDownloadResult("", 0L)
-            override suspend fun saveSmallThumbnail(thumbnailUrl: String?, canonicalId: String): String? = null
+            override suspend fun downloadTempMp4(url: String, canonicalId: String, cookiesContent: String?) =
+                TempVideoDownload("", hasAudioTrack = true)
+            override fun clearTempCache() {}
+        }
+        val fakeAnalyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(youtubeUrl: String, apiKey: String, model: String, existingTags: List<String>) =
+                VideoAnalysisResult.Success(
+                    GeminiVideoAnalysis("YT Title", "Summary", emptyList(), emptyList()),
+                )
+            override suspend fun analyzeVideoFile(videoFile: java.io.File, apiKey: String, model: String, existingTags: List<String>) =
+                VideoAnalysisResult.Success(
+                    GeminiVideoAnalysis("IG Title", "Summary", emptyList(), emptyList()),
+                )
         }
         val intakeManager = ClipIntakeManager(
             repository = repository,
             downloader = fakeDownloader,
+            videoAnalyzer = fakeAnalyzer,
             preferences = sharedPrefs,
             networkStatus = onlineNet,
             workScheduler = WorkScheduler { _, _ -> },
@@ -238,16 +248,18 @@ class EndToEndFlowTest {
             }
         }
 
-        // 1. Starts directly on Home when key exists and Room seeds sample preview cards
+        // 1. Starts directly on Home when key exists without Recent or Filters clutter
         rule.waitUntil(3000) {
-            rule.onAllNodesWithText("Recent (7)").fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithText("Free background remover for photos").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("Recent (7)").assertIsDisplayed()
+        rule.onNodeWithText("Recent (7)").assertDoesNotExist()
+        rule.onNodeWithText("Filters").assertDoesNotExist()
+        rule.onNodeWithText("Reel · today").assertDoesNotExist()
 
-        // 2. Category filtering & toggle back
-        rule.onAllNodesWithText("Recipes").onFirst().performClick()
-        rule.onNodeWithText("Recipes (1)").assertIsDisplayed()
-        rule.onNodeWithText("Plan a week of meals in ten minutes").assertIsDisplayed()
+        // 2. Tag-only filtering & toggle back
+        rule.onNodeWithContentDescription("Filter ai-tools").performClick()
+        rule.onNodeWithText("Free background remover for photos").assertIsDisplayed()
+        rule.onAllNodesWithText("Plan a week of meals in ten minutes").fetchSemanticsNodes().isEmpty().let { assertTrue(it) }
 
         // 3. Add Reel Modal Sheet: validation + adding resets filter + duplicate link opens existing item
         rule.onNodeWithContentDescription("Add Reel or Short").performClick()
@@ -260,13 +272,13 @@ class EndToEndFlowTest {
 
         rule.onNodeWithContentDescription("Clear link").performClick()
         rule.onNodeWithContentDescription("Clip link input").performTextInput("https://instagram.com/reel/EndToEnd1")
-        rule.onNodeWithText("Instagram Reel · Ready to save").assertIsDisplayed()
+        rule.onNodeWithText("Instagram Reel · Ready to analyze").assertIsDisplayed()
         rule.onNodeWithText("Save link").assertIsEnabled()
         rule.onNodeWithText("Save link").performClick()
 
-        // Filter auto-cleared to All so newly queued clip appears
+        // Filter auto-cleared so newly queued clip appears
         rule.waitUntil(3000) {
-            rule.onAllNodesWithText("Recent (8)").fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithText("Saved Reel").fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithText("Saved Reel").assertIsDisplayed()
 
@@ -282,16 +294,15 @@ class EndToEndFlowTest {
         // 4. Detail -> Remove -> Undo restores item
         rule.onNodeWithText("Remove").performClick()
         rule.waitUntil(3000) {
-            rule.onAllNodesWithText("Recent (7)").fetchSemanticsNodes().isNotEmpty() &&
+            rule.onAllNodesWithText("Saved Reel").fetchSemanticsNodes().isEmpty() &&
                 rule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithText("Undo").performClick()
         rule.waitUntil(3000) {
-            rule.onAllNodesWithText("Recent (8)").fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithText("Saved Reel").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("Recent (8)").assertIsDisplayed()
 
-        // 5. Real-time Home Search: expands bar, pushes Settings & Add out, filters live, Ask AI handoff
+        // 5. Real-time Home Search: expands bar with simple "Search" placeholder, pushes Settings & Add out, filters live
         val collapsedSearchWidth = rule.onNodeWithText("Search").fetchSemanticsNode().boundsInRoot.width
         rule.onNodeWithText("Search").performClick()
         rule.waitUntil(3000) {
@@ -300,22 +311,25 @@ class EndToEndFlowTest {
         }
         val expandedSearchWidth = rule.onNodeWithContentDescription("Search input").fetchSemanticsNode().boundsInRoot.width
         assertTrue(expandedSearchWidth > collapsedSearchWidth)
+        rule.onNodeWithText("Search").assertIsDisplayed()
         rule.onNodeWithContentDescription("Search input").performTextInput("zzz_missing_term")
-        rule.onNodeWithText("Matches (0)").assertIsDisplayed()
         rule.onNodeWithText("No exact word match for \"zzz_missing_term\".").assertIsDisplayed()
         rule.onNodeWithContentDescription("Clear search").performClick()
-        rule.onNodeWithText("Recent (8)").assertIsDisplayed()
+        rule.onNodeWithText("Saved Reel").assertIsDisplayed()
 
         rule.onNodeWithContentDescription("Search input").performTextInput("background")
-        rule.onNodeWithText("Matches (2)").assertIsDisplayed()
+        rule.onNodeWithText("Free background remover for photos").assertIsDisplayed()
+        assertTrue(rule.onAllNodesWithText("Plan a week of meals in ten minutes").fetchSemanticsNodes().isEmpty())
         rule.onNodeWithText("Free background remover for photos").performClick()
-        rule.onNodeWithText("Tools & apps").assertIsDisplayed()
+        rule.onNodeWithText("today").assertIsDisplayed()
+        rule.onNodeWithText("Reel · today").assertDoesNotExist()
+        rule.onNodeWithText("Mentioned").assertIsDisplayed()
         rule.onNodeWithText("Ask AI about this").performClick()
 
-        // 6. Ask AI: follow-up buttons & source card inspection & composer send
+        // 6. Ask AI: video link follow-up & source card inspection & composer send
         rule.onNodeWithText("Ask AI").assertIsDisplayed()
         rule.onNodeWithText("Show the link").performClick()
-        rule.onAllNodesWithText("Caption link points to the single-photo cutout tool; batch export requires the desktop alternative.", substring = true)
+        rule.onAllNodesWithText("SampleBgCut1", substring = true)
             .onFirst()
             .assertIsDisplayed()
 
@@ -325,27 +339,26 @@ class EndToEndFlowTest {
 
         // Tapping cited SourceClipCard opens Clip Detail modal directly from Ask AI
         rule.onNodeWithText("Five habits for a focused morning").performClick()
-        rule.onNodeWithText("Action items").assertIsDisplayed()
+        rule.onNodeWithText("Mentioned").assertIsDisplayed()
         Espresso.pressBack()
         rule.waitUntil(3000) {
-            rule.onAllNodesWithText("Action items").fetchSemanticsNodes().isEmpty()
+            rule.onAllNodesWithText("Mentioned").fetchSemanticsNodes().isEmpty()
         }
         // Modal sheet dismissal MUST keep Ask AI open underneath!
         rule.onNodeWithText("Ask AI").assertIsDisplayed()
 
         rule.onNodeWithContentDescription("Back").performClick()
         rule.waitUntil(3000) {
-            rule.onAllNodesWithText("Matches (2)").fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithText("Free background remover for photos").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Closing inline Home Search restores Settings + Add buttons and full Recent (8)
+        // Closing inline Home Search restores Settings + Add buttons and full library
         rule.onNodeWithContentDescription("Close search").performClick()
         rule.waitUntil(3000) {
             rule.onAllNodesWithContentDescription("Settings").fetchSemanticsNodes().isNotEmpty() &&
                 rule.onAllNodesWithContentDescription("Add Reel or Short").fetchSemanticsNodes().isNotEmpty() &&
-                rule.onAllNodesWithText("Recent (8)").fetchSemanticsNodes().isNotEmpty()
+                rule.onAllNodesWithText("Saved Reel").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("Recent (8)").assertIsDisplayed()
 
         // Open Settings and verify Local workspace section was removed
         rule.onNodeWithContentDescription("Settings").performClick()
@@ -353,10 +366,19 @@ class EndToEndFlowTest {
         rule.onNodeWithText("Gemini").assertIsDisplayed()
         rule.onNodeWithText("••••9fK2").assertIsDisplayed()
 
-        // Library rows surface upcoming phase notice
-        rule.onNodeWithText("Categories and tags").performScrollTo()
-        rule.onNodeWithText("Categories and tags").performClick()
-        rule.onNodeWithText("Custom tag management arrives alongside AI tagging and editing in upcoming phases.").assertIsDisplayed()
+        // Tag inline management works cleanly in Settings
+        rule.onNodeWithText("Tags").performScrollTo()
+        rule.onNodeWithText("Tags").performClick()
+        rule.onNodeWithText("Tags (rename, merge, or remove)").performScrollTo()
+        rule.onNodeWithText("Tags (rename, merge, or remove)").assertIsDisplayed()
+        rule.onNodeWithText("Tags").performClick()
+
+        // Diagnostics & Backup controls expand cleanly
+        rule.onNodeWithText("Export or import backup").performScrollTo()
+        rule.onNodeWithText("Export or import backup").performClick()
+        rule.onNodeWithText("Export zip").performScrollTo()
+        rule.onNodeWithText("Export zip").assertIsDisplayed()
+        rule.onNodeWithText("Export or import backup").performClick()
 
         rule.onNodeWithText("Model").performScrollTo()
         rule.onNodeWithText("Model").performClick()
@@ -375,7 +397,7 @@ class EndToEndFlowTest {
 
         rule.onNodeWithText("Download on Wi-Fi only").performScrollTo()
         rule.onNodeWithText("Download on Wi-Fi only").performClick()
-        rule.onNode(isToggleable()).assertIsOff()
+        rule.onAllNodes(isToggleable()).onFirst().assertIsOff()
         val persistedPrefs = AppPreferences(context, keyVault)
         assertFalse(persistedPrefs.wifiOnlyDownloads.value)
         assertEquals("gemini-flash-latest", persistedPrefs.modelName.value)

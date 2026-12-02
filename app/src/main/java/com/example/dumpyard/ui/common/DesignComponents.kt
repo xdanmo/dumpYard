@@ -159,7 +159,7 @@ fun MonogramBadge(
     }
 }
 
-/** Grouped card container (`#19191B`, `12dp`, `1dp Hairline`). */
+/** Grouped card container (`BgCard`, `14dp`, `1dp Hairline`). */
 @Composable
 fun GroupedCard(
     modifier: Modifier = Modifier,

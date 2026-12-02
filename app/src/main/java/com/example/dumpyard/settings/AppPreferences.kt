@@ -5,12 +5,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Persists non-secret app preferences and exposes reactive key/model state. */
+/** Persists non-secret app preferences and exposes reactive key/model/downloader state. */
 class AppPreferences(
     context: Context,
     private val keyVault: KeyVault,
 ) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _modelName = MutableStateFlow(
         sanitizeModelName(prefs.getString(KEY_MODEL_NAME, DEFAULT_MODEL)),
@@ -25,6 +25,9 @@ class AppPreferences(
 
     private val _wifiOnlyDownloads = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     val wifiOnlyDownloads: StateFlow<Boolean> = _wifiOnlyDownloads.asStateFlow()
+
+    private val _batterySaverAware = MutableStateFlow(prefs.getBoolean(KEY_BATTERY_SAVER_AWARE, false))
+    val batterySaverAware: StateFlow<Boolean> = _batterySaverAware.asStateFlow()
 
     private val _hasCookies = MutableStateFlow(keyVault.hasCookies())
     val hasCookies: StateFlow<Boolean> = _hasCookies.asStateFlow()
@@ -80,6 +83,11 @@ class AppPreferences(
         _wifiOnlyDownloads.value = enabled
     }
 
+    fun setBatterySaverAware(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BATTERY_SAVER_AWARE, enabled).apply()
+        _batterySaverAware.value = enabled
+    }
+
     fun saveApiKey(rawKey: String) {
         keyVault.saveKey(rawKey)
         _hasKey.value = true
@@ -112,6 +120,7 @@ class AppPreferences(
         const val PREFS_NAME = "dumpyard_prefs"
         const val KEY_MODEL_NAME = "gemini_model_name"
         const val KEY_WIFI_ONLY = "wifi_only_downloads"
+        const val KEY_BATTERY_SAVER_AWARE = "battery_saver_aware"
         private const val KEY_YTDLP_VERSION = "ytdlp_version"
         private const val KEY_YTDLP_LAST_CHECK_MS = "ytdlp_last_check_ms"
         private const val KEY_CONSECUTIVE_FAILURES = "consecutive_dl_failures"

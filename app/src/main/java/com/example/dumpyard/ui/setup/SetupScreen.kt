@@ -322,7 +322,7 @@ fun SetupScreen(
             )
 
             Text(
-                text = "Shared videos are analyzed by Google Gemini using your own key. Free-tier data handling can differ from paid. Public content, personal use only.",
+                text = "Shared videos are analyzed by Google Gemini using your own key (free-tier data handling differs from paid). Public content, personal use only — no analytics or tracking.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextMuted,
             )

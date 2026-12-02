@@ -90,7 +90,7 @@ class ScreenRenderVerificationTest {
 
         // Open Clip Detail modal sheet
         rule.onNodeWithText("Free background remover for photos").performClick()
-        rule.onNodeWithText("Tools & apps").assertExists()
+        rule.onNodeWithText("Mentioned").assertExists()
         rule.onNodeWithText("Ask AI about this").assertExists()
         saveScreen("06_clip_detail")
 
@@ -116,7 +116,7 @@ class ScreenRenderVerificationTest {
         rule.onNodeWithContentDescription("Add Reel or Short").performClick()
         rule.onNodeWithText("Add a Reel or Short").assertExists()
         rule.onNodeWithContentDescription("Clip link input").performTextInput("instagram.com/reel/Cx2k9")
-        rule.onNodeWithText("Instagram Reel · Ready to save").assertExists()
+        rule.onNodeWithText("Instagram Reel · Ready to analyze").assertExists()
         saveScreen("04_add_reel")
     }
 
@@ -142,7 +142,8 @@ class ScreenRenderVerificationTest {
                 rule.onAllNodesWithContentDescription("Add Reel or Short").fetchSemanticsNodes().isEmpty()
         }
         rule.onNodeWithContentDescription("Search input").performTextInput("background remo")
-        rule.onNodeWithText("Matches (2)").assertExists()
+        rule.onNodeWithText("Free background remover for photos").assertExists()
+        rule.onNodeWithText("Plan a week of meals in ten minutes").assertDoesNotExist()
         rule.onNodeWithContentDescription("Close search").assertExists()
         saveScreen("02_search_active")
     }
@@ -161,7 +162,7 @@ class ScreenRenderVerificationTest {
         rule.onNodeWithText("Describe any reel, tool, or takeaway").assertExists()
         rule.onNodeWithText("App that removes photo backgrounds?").performClick()
         rule.onNodeWithText("Free background remover for photos").assertExists()
-        rule.onNodeWithText("Alternatives").assertExists()
+        rule.onNodeWithText("Show the link").assertExists()
         saveScreen("03_ask_ai")
     }
 

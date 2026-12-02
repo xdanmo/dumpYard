@@ -1,7 +1,6 @@
 package com.example.dumpyard.ui.home
 
 import android.content.ClipboardManager
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -16,7 +15,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,8 +24,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,22 +62,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -94,22 +85,19 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.dumpyard.data.ClipEditDraft
 import com.example.dumpyard.data.ClipIntakeStatus
 import com.example.dumpyard.data.DownloadErrorKind
-import com.example.dumpyard.downloader.formatDurationLabel
 import com.example.dumpyard.library.ClipLinkStatus
-import com.example.dumpyard.library.LibraryCategory
 import com.example.dumpyard.library.SavedClip
 import com.example.dumpyard.library.parseClipLink
 import com.example.dumpyard.library.searchClips
 import com.example.dumpyard.library.statusText
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import com.example.dumpyard.ui.common.AccentPrimaryButton
 import com.example.dumpyard.ui.common.AppIcon
 import com.example.dumpyard.ui.common.AppIconKind
 import com.example.dumpyard.ui.common.DumpYardSnackbar
-import com.example.dumpyard.ui.common.SectionLabel
 import com.example.dumpyard.ui.common.SquareTileButton
 import com.example.dumpyard.ui.common.tactilePress
 import com.example.dumpyard.ui.theme.Accent
@@ -136,17 +124,19 @@ fun HomeScreen(
     snackbarHostState: SnackbarHostState,
     pendingOpenClipId: String? = null,
     onConsumedOpenClip: () -> Unit = {},
+    hybridSearchIds: List<String>? = null,
+    onSearchQueryChanged: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenAsk: (String?) -> Unit,
     onAddClipLink: (String) -> Unit,
     onRetryClip: (String) -> Unit = {},
+    onRetryAllFailed: () -> Unit = {},
+    onReanalyzeClip: (String) -> Unit = {},
+    onSaveClipEdits: (String, ClipEditDraft) -> Unit = { _, _ -> },
     onRemoveClip: (SavedClip) -> Unit,
 ) {
-    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
-    val selectedCategory = remember(selectedCategoryName) {
-        selectedCategoryName?.let { name -> LibraryCategory.entries.firstOrNull { it.name == name } }
-    }
-    val selectCategory: (LibraryCategory?) -> Unit = { cat -> selectedCategoryName = cat?.name }
+    var selectedTagFilter by rememberSaveable { mutableStateOf<String?>(null) }
+
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
@@ -157,7 +147,7 @@ fun HomeScreen(
 
     LaunchedEffect(pendingOpenClipId, clips) {
         if (pendingOpenClipId != null && clips.any { it.id == pendingOpenClipId }) {
-            selectCategory(null)
+            selectedTagFilter = null
             inspectingClipId = pendingOpenClipId
             onConsumedOpenClip()
         }
@@ -173,23 +163,63 @@ fun HomeScreen(
         }
     }
 
+    LaunchedEffect(searchQuery) {
+        val clean = searchQuery.trim()
+        if (clean.isEmpty()) {
+            onSearchQueryChanged("")
+        } else {
+            delay(160)
+            onSearchQueryChanged(clean)
+        }
+    }
+
     BackHandler(enabled = isSearchActive) {
         searchQuery = ""
         isSearchActive = false
         focusManager.clearFocus()
     }
 
-    val filteredClips = remember(clips, selectedCategory, searchQuery) {
-        val byCategory = if (selectedCategory == null) clips else clips.filter { it.category == selectedCategory }
-        if (searchQuery.isBlank()) {
-            byCategory
+    val currentTags = remember(clips) {
+        clips.asSequence()
+            .flatMap { it.tags.asSequence() }
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+    }
+
+    val filteredClips = remember(
+        clips,
+        selectedTagFilter,
+        searchQuery,
+        hybridSearchIds,
+    ) {
+        val scoped = if (selectedTagFilter == null) {
+            clips
         } else {
-            searchClips(byCategory, searchQuery).map { it.clip }
+            clips.filter { clip -> clip.tags.any { it.equals(selectedTagFilter, ignoreCase = true) } }
+        }
+        if (searchQuery.isBlank()) {
+            scoped
+        } else {
+            val local = searchClips(scoped, searchQuery).map { it.clip }
+            if (hybridSearchIds.isNullOrEmpty()) {
+                local
+            } else {
+                val allowedByFilter = scoped.associateBy { it.id }
+                val merged = LinkedHashMap<String, SavedClip>()
+                local.forEach { merged[it.id] = it }
+                hybridSearchIds.forEach { id -> allowedByFilter[id]?.let { merged.putIfAbsent(id, it) } }
+                merged.values.toList()
+            }
         }
     }
 
-    val categoryCounts = remember(clips) {
-        LibraryCategory.entries.associateWith { cat -> clips.count { it.category == cat } }
+    val failedRetryCount = remember(clips) {
+        clips.count { it.intakeStatus == ClipIntakeStatus.FAILED || it.intakeStatus == ClipIntakeStatus.WAITING_QUOTA }
     }
 
     Box(
@@ -323,7 +353,7 @@ fun HomeScreen(
                                 decorationBox = { inner ->
                                     if (searchQuery.isEmpty()) {
                                         Text(
-                                            text = "Search titles, summaries, tools...",
+                                            text = "Search",
                                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                                             color = TextMuted,
                                             maxLines = 1,
@@ -379,27 +409,20 @@ fun HomeScreen(
                 }
             }
 
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    CategoryChip(
-                        label = "All",
-                        count = clips.size,
-                        selected = selectedCategory == null,
-                        onClick = { selectCategory(null) },
-                    )
-                }
-                items(LibraryCategory.entries) { category ->
-                    CategoryChip(
-                        label = category.label,
-                        count = categoryCounts[category] ?: 0,
-                        selected = selectedCategory == category,
-                        onClick = {
-                            selectCategory(if (selectedCategory == category) null else category)
-                        },
-                    )
+            if (currentTags.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(currentTags) { tag ->
+                        TagChip(
+                            label = tag,
+                            selected = selectedTagFilter.equals(tag, ignoreCase = true),
+                            onClick = {
+                                selectedTagFilter = if (selectedTagFilter.equals(tag, ignoreCase = true)) null else tag
+                            },
+                        )
+                    }
                 }
             }
 
@@ -410,13 +433,26 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val activeQuery = searchQuery.trim()
-                val sectionTitle = when {
-                    activeQuery.isNotEmpty() && selectedCategory != null -> "${selectedCategory.label} · Matches (${filteredClips.size})"
-                    activeQuery.isNotEmpty() -> "Matches (${filteredClips.size})"
-                    selectedCategory != null -> "${selectedCategory.label} (${filteredClips.size})"
-                    else -> "Recent (${filteredClips.size})"
+                if (failedRetryCount > 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Surface(
+                            onClick = onRetryAllFailed,
+                            shape = RoundedCornerShape(8.dp),
+                            color = BgRaised,
+                            border = BorderStroke(1.dp, Negative.copy(alpha = 0.55f)),
+                        ) {
+                            Text(
+                                text = "Retry all ($failedRetryCount)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Accent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                 }
-                SectionLabel(text = sectionTitle)
 
                 AnimatedContent(
                     targetState = filteredClips,
@@ -437,7 +473,7 @@ fun HomeScreen(
                                 Text(
                                     text = when {
                                         activeQuery.isNotEmpty() -> "No exact word match for \"$activeQuery\"."
-                                        selectedCategory != null -> "No ${selectedCategory.label} clips yet"
+                                        selectedTagFilter != null -> "No #$selectedTagFilter clips yet"
                                         else -> "Your library is empty"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
@@ -445,9 +481,9 @@ fun HomeScreen(
                                 )
                                 Text(
                                     text = if (activeQuery.isNotEmpty()) {
-                                        "Try another keyword across titles, summaries, and tools, or ask AI directly."
+                                        "Try another keyword or ask AI directly."
                                     } else {
-                                        "Add a public Instagram Reel or YouTube Short link to preview how clips are organized."
+                                        "Add a public video link to save its title and notes."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
@@ -467,9 +503,9 @@ fun HomeScreen(
                                             Text("Clear search", style = MaterialTheme.typography.labelLarge)
                                         }
                                     }
-                                    if (selectedCategory != null) {
+                                    if (selectedTagFilter != null) {
                                         OutlinedButton(
-                                            onClick = { selectCategory(null) },
+                                            onClick = { selectedTagFilter = null },
                                             modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                                             shape = RoundedCornerShape(10.dp),
                                             border = BorderStroke(1.dp, Hairline),
@@ -603,7 +639,7 @@ fun HomeScreen(
             AddReelModalSheet(
                 onDismiss = { showAddSheet = false },
                 onSaveAndAnalyze = { url ->
-                    selectCategory(null)
+                    selectedTagFilter = null
                     onAddClipLink(url)
                     showAddSheet = false
                 },
@@ -619,14 +655,15 @@ fun HomeScreen(
                     inspectingClipId = null
                     onOpenAsk(prompt)
                 },
-                onRetry = if (clip.intakeStatus == ClipIntakeStatus.FAILED ||
-                    clip.intakeStatus == ClipIntakeStatus.METADATA_ONLY
-                ) {
+                onRetry = if (clip.intakeStatus == ClipIntakeStatus.FAILED || clip.intakeStatus == ClipIntakeStatus.WAITING_QUOTA) {
                     { onRetryClip(clip.id) }
                 } else {
                     null
                 },
-                onOpenSettings = if (clip.errorKind == DownloadErrorKind.LOGIN_REQUIRED) {
+                onReanalyze = { onReanalyzeClip(clip.id) },
+                onOpenSettings = if (clip.errorKind == DownloadErrorKind.LOGIN_REQUIRED ||
+                    clip.errorKind == DownloadErrorKind.GEMINI_AUTH
+                ) {
                     {
                         inspectingClipId = null
                         onOpenSettings()
@@ -634,6 +671,7 @@ fun HomeScreen(
                 } else {
                     null
                 },
+                onSaveEdits = { draft -> onSaveClipEdits(clip.id, draft) },
                 onRemove = {
                     inspectingClipId = null
                     onRemoveClip(clip)
@@ -644,9 +682,8 @@ fun HomeScreen(
 }
 
 @Composable
-private fun CategoryChip(
+private fun TagChip(
     label: String,
-    count: Int,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -656,42 +693,23 @@ private fun CategoryChip(
         interactionSource = interaction,
         modifier = Modifier
             .defaultMinSize(minHeight = 42.dp)
-            .tactilePress(interaction),
+            .tactilePress(interaction)
+            .semantics { contentDescription = "Filter $label" },
         shape = RoundedCornerShape(10.dp),
         color = if (selected) TextPrimary else BgCard,
         border = if (selected) BorderStroke(1.dp, TextPrimary) else BorderStroke(1.dp, Hairline),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        Box(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 color = if (selected) OnAccent else TextPrimary,
             )
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (selected) OnAccent.copy(alpha = 0.65f) else TextMuted,
-            )
         }
     }
-}
-
-@Composable
-private fun rememberLocalThumbnail(path: String?): ImageBitmap? {
-    val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = path) {
-        value = if (path.isNullOrBlank()) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
-            }
-        }
-    }
-    return thumb
 }
 
 @Composable
@@ -700,9 +718,7 @@ private fun MasonryClipCard(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val thumb = rememberLocalThumbnail(clip.thumbnailPath)
     val isFailed = clip.intakeStatus == ClipIntakeStatus.FAILED
-    val needsRetry = isFailed || clip.intakeStatus == ClipIntakeStatus.METADATA_ONLY
     Surface(
         onClick = onClick,
         interactionSource = interaction,
@@ -724,17 +740,6 @@ private fun MasonryClipCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            thumb?.let { bitmap ->
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(104.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                )
-            }
             Text(
                 text = clip.title,
                 style = MaterialTheme.typography.titleMedium,
@@ -748,32 +753,20 @@ private fun MasonryClipCard(
                     maxLines = 3,
                 )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val tagLabel = when (clip.intakeStatus) {
-                    ClipIntakeStatus.QUEUED -> "Queued"
-                    ClipIntakeStatus.FETCHING_METADATA -> "Fetching info…"
-                    ClipIntakeStatus.DOWNLOADING -> "Downloading…"
-                    ClipIntakeStatus.METADATA_ONLY -> "Metadata saved · Retry"
-                    ClipIntakeStatus.FAILED -> clip.retryActionLabel ?: "Tap to retry"
-                    ClipIntakeStatus.READY -> clip.category?.label ?: "Video saved"
-                    ClipIntakeStatus.SAMPLE -> clip.category?.label.orEmpty()
-                }
-                if (tagLabel.isNotEmpty()) {
-                    Text(
-                        text = tagLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = when {
-                            isFailed -> Negative
-                            clip.isAnalyzing || needsRetry -> Accent
-                            else -> TextMuted
-                        },
-                    )
-                }
-                val dur = formatDurationLabel(clip.durationSec)
+            val activeStatusLabel = when (clip.intakeStatus) {
+                ClipIntakeStatus.QUEUED -> "Queued"
+                ClipIntakeStatus.DOWNLOADING -> "Downloading video…"
+                ClipIntakeStatus.ANALYZING -> "Analyzing with Gemini…"
+                ClipIntakeStatus.INDEXING -> "Indexing search…"
+                ClipIntakeStatus.WAITING_QUOTA -> "Waiting for quota"
+                ClipIntakeStatus.FAILED -> clip.retryActionLabel ?: "Tap to retry"
+                ClipIntakeStatus.READY, ClipIntakeStatus.SAMPLE -> null
+            }
+            if (activeStatusLabel != null) {
                 Text(
-                    text = if (dur != null) "${clip.timeLabel} · $dur" else clip.timeLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
+                    text = activeStatusLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isFailed || clip.intakeStatus == ClipIntakeStatus.WAITING_QUOTA) Negative else Accent,
                 )
             }
         }
@@ -929,7 +922,7 @@ private fun AddReelModalSheet(
             )
 
             Text(
-                text = "Fetches metadata (caption, creator, hashtags, thumbnail) first, then downloads a compact MP4 locally.",
+                text = "Sends YouTube links directly to Gemini, or temporarily downloads Reels with audio for Gemini analysis, keeping only the source link and notes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
             )
@@ -950,275 +943,6 @@ private fun AddReelModalSheet(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-internal fun ClipDetailModalSheet(
-    clip: SavedClip,
-    onDismiss: () -> Unit,
-    onAskAbout: () -> Unit,
-    onRetry: (() -> Unit)? = null,
-    onOpenSettings: (() -> Unit)? = null,
-    onRemove: (() -> Unit)? = null,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val thumb = rememberLocalThumbnail(clip.thumbnailPath)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = BgCard,
-        contentColor = TextPrimary,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(color = BgRaised)
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val badgeLabel = clip.category?.label ?: when (clip.intakeStatus) {
-                    ClipIntakeStatus.QUEUED -> "Queued"
-                    ClipIntakeStatus.FETCHING_METADATA -> "Fetching metadata"
-                    ClipIntakeStatus.DOWNLOADING -> "Downloading video"
-                    ClipIntakeStatus.METADATA_ONLY -> "Metadata saved"
-                    ClipIntakeStatus.FAILED -> "Retry needed"
-                    ClipIntakeStatus.READY -> "${clip.kind.label} saved"
-                    ClipIntakeStatus.SAMPLE -> clip.kind.label
-                }
-                Text(
-                    text = badgeLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (clip.intakeStatus == ClipIntakeStatus.FAILED) Negative else TextSecondary,
-                )
-                Text(
-                    text = "· ${clip.timeLabel}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                )
-            }
-
-            thumb?.let { bitmap ->
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = "Saved clip thumbnail",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                        .clip(RoundedCornerShape(16.dp)),
-                )
-            }
-
-            Text(
-                text = clip.title,
-                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp, lineHeight = 28.sp),
-                color = TextPrimary,
-            )
-
-            val metaParts = buildList {
-                clip.uploader?.let { add(it) }
-                formatDurationLabel(clip.durationSec)?.let { add(it) }
-                clip.uploadDate?.takeIf { !clip.isSample }?.let { add(it) }
-                if (clip.mediaBytes > 0L) {
-                    add(String.format(java.util.Locale.US, "%.1f MB mp4", clip.mediaBytes / 1_048_576.0))
-                }
-            }
-            if (metaParts.isNotEmpty()) {
-                Text(
-                    text = metaParts.joinToString(" · "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TextMuted,
-                )
-            }
-
-            clip.errorMessage?.let { err ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = BgRaised,
-                    border = BorderStroke(
-                        1.dp,
-                        if (clip.intakeStatus == ClipIntakeStatus.METADATA_ONLY) Accent.copy(alpha = 0.45f) else Negative.copy(alpha = 0.55f),
-                    ),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            onRetry?.let { retry ->
-                                OutlinedButton(
-                                    onClick = retry,
-                                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, HairlineStrong),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = BgCard,
-                                        contentColor = Accent,
-                                    ),
-                                ) {
-                                    Text(
-                                        text = clip.retryActionLabel ?: "Retry now",
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
-                                }
-                            }
-                            onOpenSettings?.let { openSettings ->
-                                OutlinedButton(
-                                    onClick = openSettings,
-                                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, Hairline),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = BgCard,
-                                        contentColor = TextPrimary,
-                                    ),
-                                ) {
-                                    Text("Settings", style = MaterialTheme.typography.labelLarge)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            clip.snippet?.let { snippet ->
-                Text(
-                    text = snippet,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                )
-            }
-
-            if (clip.hashtags.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    clip.hashtags.forEach { tag ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = BgRaised,
-                            border = BorderStroke(1.dp, Hairline),
-                        ) {
-                            Text(
-                                text = "#$tag",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TextSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (clip.tools.isNotEmpty()) {
-                HorizontalDivider(color = Hairline)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionLabel("Tools & apps")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        clip.tools.forEach { tool ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = BgRaised,
-                                border = BorderStroke(1.dp, Hairline),
-                            ) {
-                                Text(
-                                    text = tool,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = TextPrimary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (clip.actionItems.isNotEmpty()) {
-                HorizontalDivider(color = Hairline)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionLabel("Action items")
-                    clip.actionItems.forEach { action ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Text(
-                                text = "–",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
-                            )
-                            Text(
-                                text = action,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextPrimary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            clip.sourceUrl?.let { url ->
-                Text(
-                    text = url,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                onRemove?.let { remove ->
-                    OutlinedButton(
-                        onClick = remove,
-                        modifier = Modifier.defaultMinSize(minHeight = 50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Hairline),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = BgRaised,
-                            contentColor = TextPrimary,
-                        ),
-                    ) {
-                        AppIcon(kind = AppIconKind.Trash, tint = TextSecondary, size = 16.dp)
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text("Remove", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-
-                Box(modifier = Modifier.weight(1f)) {
-                    AccentPrimaryButton(
-                        text = "Ask AI about this",
-                        onClick = onAskAbout,
-                    )
-                }
-            }
         }
     }
 }

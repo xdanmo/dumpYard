@@ -1,10 +1,15 @@
 package com.example.dumpyard.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -41,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -82,19 +88,48 @@ fun SettingsScreen(
     val maskedKey by viewModel.maskedKey.collectAsState()
     val savedModel by viewModel.savedModelName.collectAsState()
     val wifiOnly by viewModel.wifiOnlyDownloads.collectAsState()
+    val batterySaverAware by viewModel.batterySaverAware.collectAsState()
     val ytdlpVersion by viewModel.ytdlpVersion.collectAsState()
     val lastUpdateCheckMs by viewModel.lastYtdlpUpdateCheckMs.collectAsState()
     val hasCookies by viewModel.hasCookies.collectAsState()
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
 
     var expandKeyControls by remember { mutableStateOf(false) }
     var expandModelPicker by remember { mutableStateOf(false) }
     var expandEngineControls by remember { mutableStateOf(false) }
     var expandCookiesControls by remember { mutableStateOf(false) }
-    var libraryNotice by remember { mutableStateOf<String?>(null) }
+    var expandLibraryManager by remember { mutableStateOf(false) }
+    var expandBackupControls by remember { mutableStateOf(false) }
+    var expandDiagnostics by remember { mutableStateOf(false) }
+    var editingTagTarget by remember { mutableStateOf<String?>(null) }
+    var tagTargetInput by remember { mutableStateOf("") }
+    var diagnosticsCopied by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) {
+            context.contentResolver.openOutputStream(uri)?.let { stream ->
+                viewModel.exportBackup(stream)
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            context.contentResolver.openInputStream(uri)?.let { stream ->
+                viewModel.importBackup(stream)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshDownloaderVersion()
+        viewModel.refreshTags()
+        viewModel.refreshDiagnostics()
     }
 
     val compactKeyMask = maskedKey?.let { tail ->
@@ -398,6 +433,17 @@ fun SettingsScreen(
                         },
                     )
                     GroupedRow(
+                        label = "Pause when battery is low",
+                        showDivider = true,
+                        onClick = { viewModel.setBatterySaverAware(!batterySaverAware) },
+                        trailing = {
+                            PlatformToggle(
+                                checked = batterySaverAware,
+                                onCheckedChange = viewModel::setBatterySaverAware,
+                            )
+                        },
+                    )
+                    GroupedRow(
                         label = "Cookies (advanced fallback)",
                         supportingText = if (hasCookies) "Encrypted cookies saved for fallback retries" else "Off by default — public Reels work anonymously",
                         showDivider = true,
@@ -499,33 +545,228 @@ fun SettingsScreen(
                 SectionLabel("Library")
                 GroupedCard {
                     GroupedRow(
-                        label = "Categories and tags",
+                        label = "Tags",
+                        supportingText = "${state.tagCounts.size} tags across saved clips",
                         onClick = {
-                            libraryNotice = "Custom tag management arrives alongside AI tagging and editing in upcoming phases."
+                            expandLibraryManager = !expandLibraryManager
+                            if (expandLibraryManager) viewModel.refreshTags()
                         },
                         trailing = {
                             AppIcon(kind = AppIconKind.ArrowForward, tint = TextMuted)
                         },
                     )
+                    AnimatedVisibility(visible = expandLibraryManager) {
+                        Column {
+                            HorizontalDivider(color = Hairline)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                SectionLabel("Tags (rename, merge, or remove)")
+                                if (state.tagCounts.isEmpty()) {
+                                    Text(
+                                        text = "No tags stored yet. Save or edit a clip to organize tags here.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMuted,
+                                    )
+                                } else {
+                                    state.tagCounts.forEach { (tag, count) ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = "#$tag ($count)",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = TextPrimary,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                MiniActionChip("Rename / Merge") {
+                                                    editingTagTarget = tag
+                                                    tagTargetInput = tag
+                                                }
+                                                MiniActionChip("Delete", isDanger = true) { viewModel.deleteTag(tag) }
+                                            }
+                                            if (editingTagTarget == tag) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    OutlinedTextField(
+                                                        value = tagTargetInput,
+                                                        onValueChange = { tagTargetInput = it },
+                                                        modifier = Modifier.weight(1f),
+                                                        singleLine = true,
+                                                        placeholder = { Text("New or existing tag", color = TextMuted) },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                    )
+                                                    MiniActionChip("Apply") {
+                                                        viewModel.renameOrMergeTag(tag, tagTargetInput)
+                                                        editingTagTarget = null
+                                                    }
+                                                    MiniActionChip("Cancel") { editingTagTarget = null }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                state.libraryMessage?.let { msg ->
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (state.libraryIsError) Negative else Positive,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     GroupedRow(
                         label = "Export or import backup",
+                        supportingText = "Zip archive without API key or cookies",
+                        showDivider = true,
+                        onClick = { expandBackupControls = !expandBackupControls },
+                        trailing = {
+                            AppIcon(kind = AppIconKind.ArrowForward, tint = TextMuted)
+                        },
+                    )
+                    AnimatedVisibility(visible = expandBackupControls) {
+                        Column {
+                            HorizontalDivider(color = Hairline)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { exportLauncher.launch("dumpyard_backup.zip") },
+                                        enabled = !state.isBackupBusy,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Hairline),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = BgRaised,
+                                            contentColor = TextPrimary,
+                                        ),
+                                    ) {
+                                        Text("Export zip", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                                        },
+                                        enabled = !state.isBackupBusy,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Hairline),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = BgRaised,
+                                            contentColor = TextPrimary,
+                                        ),
+                                    ) {
+                                        Text("Import zip", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                                state.backupMessage?.let { msg ->
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (state.backupIsError) Negative else Positive,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    GroupedRow(
+                        label = "Diagnostics & logs",
+                        supportingText = "Scrubbed logs — API keys and cookies are redacted",
                         showDivider = true,
                         onClick = {
-                            libraryNotice = "Full library zip export and import without keys arrives in Phase 7."
+                            expandDiagnostics = !expandDiagnostics
+                            if (expandDiagnostics) {
+                                diagnosticsCopied = false
+                                viewModel.refreshDiagnostics()
+                            }
                         },
                         trailing = {
                             AppIcon(kind = AppIconKind.ArrowForward, tint = TextMuted)
                         },
                     )
-                }
-                AnimatedVisibility(visible = libraryNotice != null) {
-                    libraryNotice?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
+                    AnimatedVisibility(visible = expandDiagnostics) {
+                        Column {
+                            HorizontalDivider(color = Hairline)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = BgRaised,
+                                    border = BorderStroke(1.dp, Hairline),
+                                ) {
+                                    Text(
+                                        text = state.diagnosticsText.ifBlank { "No diagnostic entries recorded." },
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFont),
+                                        color = TextSecondary,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(ClipboardManager::class.java)
+                                            cm?.setPrimaryClip(ClipData.newPlainText("dumpYard diagnostics", state.diagnosticsText))
+                                            diagnosticsCopied = true
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 44.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, Hairline),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = BgRaised,
+                                            contentColor = TextPrimary,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = if (diagnosticsCopied) "Copied diagnostics" else "Copy diagnostics",
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            diagnosticsCopied = false
+                                            viewModel.clearDiagnostics()
+                                        },
+                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, Hairline),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = BgRaised,
+                                            contentColor = TextSecondary,
+                                        ),
+                                    ) {
+                                        Text("Clear", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -553,5 +794,26 @@ fun SettingsScreen(
             }
             }
         }
+    }
+}
+
+@Composable
+private fun MiniActionChip(
+    label: String,
+    isDanger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = BgRaised,
+        border = BorderStroke(1.dp, if (isDanger) Negative.copy(alpha = 0.5f) else Hairline),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isDanger) Negative else TextSecondary,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+        )
     }
 }

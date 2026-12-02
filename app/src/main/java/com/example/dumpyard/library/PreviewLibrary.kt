@@ -5,13 +5,6 @@ import com.example.dumpyard.data.DownloadErrorKind
 import com.example.dumpyard.intake.ClipPlatform
 import com.example.dumpyard.intake.classifyClipLink
 
-enum class LibraryCategory(val label: String) {
-    AiTools("AI tools"),
-    Recipes("Recipes"),
-    Ideas("Ideas"),
-    Places("Places"),
-}
-
 enum class ClipKind(val label: String) {
     Reel("Reel"),
     Short("Short"),
@@ -23,28 +16,19 @@ data class SavedClip(
     val canonicalId: String = "sample:$id",
     val title: String,
     val snippet: String?,
-    val caption: String? = null,
-    val uploader: String? = null,
-    val hashtags: List<String> = emptyList(),
-    val durationSec: Int? = null,
-    val uploadDate: String? = null,
-    val thumbnailPath: String? = null,
-    val mediaPath: String? = null,
-    val mediaBytes: Long = 0L,
+    val mentions: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
     val intakeStatus: ClipIntakeStatus = ClipIntakeStatus.SAMPLE,
     val errorKind: DownloadErrorKind? = null,
     val errorMessage: String? = null,
     val retryActionLabel: String? = null,
-    val category: LibraryCategory?,
     val kind: ClipKind,
     val timeLabel: String,
     val isAnalyzing: Boolean = false,
     val isSample: Boolean = true,
     val sourceUrl: String? = null,
-    val linkHint: String? = null,
-    val tools: List<String> = emptyList(),
-    val actionItems: List<String> = emptyList(),
-    val alternatives: List<String> = emptyList(),
+    val createdAtMs: Long = 0L,
+    val hasEmbedding: Boolean = false,
 )
 
 sealed interface ClipLinkStatus {
@@ -78,11 +62,11 @@ fun parseClipLink(rawUrl: String): ClipLinkStatus = classifyClipLink(rawUrl)
 
 fun ClipLinkStatus.statusText(): String = when (this) {
     ClipLinkStatus.Empty -> "Paste an Instagram Reel, YouTube Short, or YouTube video link"
-    is ClipLinkStatus.Ready -> "$platformLabel · Ready to save"
+    is ClipLinkStatus.Ready -> "$platformLabel · Ready to analyze"
     is ClipLinkStatus.Unsupported -> reason
 }
 
-/** Filters clips across title, summary, and extracted tools/actions for Search. */
+/** Filters clips across title, description, mentioned items, and tags for inline Search. */
 fun searchClips(clips: List<SavedClip>, query: String): List<SearchMatch> {
     val q = query.trim()
     val searchable = clips.filterNot { it.isAnalyzing }
@@ -91,7 +75,7 @@ fun searchClips(clips: List<SavedClip>, query: String): List<SearchMatch> {
             SearchMatch(
                 clip = clip,
                 matchedInTitle = false,
-                subline = clip.category?.label ?: clip.kind.label,
+                subline = clip.tags.firstOrNull() ?: clip.kind.label,
             )
         }
     }
@@ -99,7 +83,8 @@ fun searchClips(clips: List<SavedClip>, query: String): List<SearchMatch> {
         val inTitle = clip.title.contains(q, ignoreCase = true)
         val snippet = clip.snippet.orEmpty()
         val inSnippet = snippet.contains(q, ignoreCase = true)
-        val inTools = clip.tools.any { it.contains(q, ignoreCase = true) }
+        val inMentions = clip.mentions.any { it.contains(q, ignoreCase = true) }
+        val inTags = clip.tags.any { it.contains(q, ignoreCase = true) }
         when {
             inTitle -> SearchMatch(clip = clip, matchedInTitle = true, subline = "Title match")
             inSnippet -> SearchMatch(
@@ -107,10 +92,15 @@ fun searchClips(clips: List<SavedClip>, query: String): List<SearchMatch> {
                 matchedInTitle = false,
                 subline = "Summary: ${extractMatchSnippet(snippet, q)}",
             )
-            inTools -> SearchMatch(
+            inMentions -> SearchMatch(
                 clip = clip,
                 matchedInTitle = false,
-                subline = "Tool: ${clip.tools.first { it.contains(q, ignoreCase = true) }}",
+                subline = "Mentioned: ${clip.mentions.first { it.contains(q, ignoreCase = true) }}",
+            )
+            inTags -> SearchMatch(
+                clip = clip,
+                matchedInTitle = false,
+                subline = "Tag: ${clip.tags.first { it.contains(q, ignoreCase = true) }}",
             )
             else -> null
         }
@@ -135,10 +125,10 @@ private fun extractMatchSnippet(text: String, query: String): String {
 private val STOP_WORDS = setOf(
     "the", "and", "for", "that", "this", "with", "what", "was", "show",
     "from", "into", "about", "you", "your", "have", "are", "can", "how",
-    "why", "did", "link", "links", "alternative", "alternatives", "which",
+    "why", "did", "link", "links", "which",
 )
 
-/** Grounded local recall helper matching only clips present in [clips], preserving [contextClip] for follow-ups. */
+/** Grounded local recall helper matching only saved title, description, mentioned items, tags, and video link. */
 fun answerFromLibrary(
     clips: List<SavedClip>,
     question: String,
@@ -162,30 +152,20 @@ fun answerFromLibrary(
     }
 
     val isLinkFollowUp = q.contains("link")
-    val isAlternativesFollowUp = q.contains("alternative")
     val best = when {
         matched != null -> matched
-        (isLinkFollowUp || isAlternativesFollowUp) && contextClip != null -> contextClip
+        isLinkFollowUp && contextClip != null -> contextClip
         else -> null
     }
 
     return when {
         best == null -> "No saved clip matched \"$question\". Answers search only what is saved on this phone." to null
-        isLinkFollowUp -> (
-            best.linkHint ?: best.sourceUrl ?: "No extracted caption link is stored for \"${best.title}\" yet."
-            ) to best
-        isAlternativesFollowUp -> (
-            if (best.alternatives.isNotEmpty()) {
-                "Alternatives noted in this clip: ${best.alternatives.joinToString(", ")}."
-            } else {
-                "No alternatives listed yet in the note for \"${best.title}\"."
-            }
-            ) to best
+        isLinkFollowUp -> (best.sourceUrl ?: "No video link stored for \"${best.title}\".") to best
         else -> {
             val details = buildList {
                 best.snippet?.let { add(it) }
-                if (best.tools.isNotEmpty()) add("Tools: ${best.tools.joinToString(", ")}.")
-                if (best.actionItems.isNotEmpty()) add("Action: ${best.actionItems.first()}")
+                if (best.mentions.isNotEmpty()) add("Mentioned: ${best.mentions.joinToString(", ")}.")
+                if (best.tags.isNotEmpty()) add("Tags: ${best.tags.joinToString(", ")}.")
             }
             (details.joinToString(" ").ifEmpty { "Closest saved ${best.kind.label.lowercase()}: ${best.title}." }) to best
         }
@@ -195,18 +175,15 @@ fun answerFromLibrary(
 private fun clipSearchText(clip: SavedClip): String = buildString {
     append(clip.title).append(' ')
     append(clip.snippet.orEmpty()).append(' ')
-    append(clip.category?.label.orEmpty()).append(' ')
-    append(clip.tools.joinToString(" ")).append(' ')
-    append(clip.actionItems.joinToString(" ")).append(' ')
-    append(clip.alternatives.joinToString(" "))
+    append(clip.mentions.joinToString(" ")).append(' ')
+    append(clip.tags.joinToString(" "))
 }.lowercase()
 
 val PREVIEW_LIBRARY_CLIPS = listOf(
     SavedClip(
         id = "analyzing-demo",
         title = "Queued sample analysis",
-        snippet = "Sample pending clip showing how live downloads appear while reading with Gemini.",
-        category = null,
+        snippet = "Sample pending clip showing how live saves appear while Gemini analyzes the video.",
         kind = ClipKind.Reel,
         timeLabel = "Just now",
         isAnalyzing = true,
@@ -214,56 +191,68 @@ val PREVIEW_LIBRARY_CLIPS = listOf(
     SavedClip(
         id = "bg-remover",
         title = "Free background remover for photos",
-        snippet = "Removes a photo background in one click, with two alternatives for batch product edits.",
-        category = LibraryCategory.AiTools,
+        snippet = "Removes a photo background in one click, with web tools for batch product edits.",
+        mentions = listOf(
+            "remove.bg (website) — One-click background removal for single photos",
+            "PhotoRoom (app) — Batch background cutout for product images",
+        ),
+        tags = listOf("ai-tools", "photo", "cutout", "ecommerce"),
         kind = ClipKind.Reel,
-        timeLabel = "Reel · today",
-        tools = listOf("remove.bg", "PhotoRoom web cutout"),
-        actionItems = listOf("Test on one product photo before batch exporting."),
-        linkHint = "Caption link points to the single-photo cutout tool; batch export requires the desktop alternative.",
-        alternatives = listOf("PhotoRoom web cutout", "Adobe Express quick cutout"),
+        timeLabel = "today",
+        sourceUrl = "https://www.instagram.com/reel/SampleBgCut1/",
     ),
     SavedClip(
         id = "morning-habits",
         title = "Five habits for a focused morning",
         snippet = "Delay caffeine 60 minutes and finish the hardest 25-minute block before messaging.",
-        category = LibraryCategory.Ideas,
+        mentions = listOf("Timeboxing (technique) — Dedicated 25-minute morning focus block"),
+        tags = listOf("productivity", "habits", "focus", "morning"),
         kind = ClipKind.Short,
-        timeLabel = "Short · yesterday",
-        actionItems = listOf("Keep phone outside bedroom overnight", "Schedule one 25-minute focus sprint first"),
+        timeLabel = "yesterday",
+        sourceUrl = "https://www.youtube.com/shorts/SampleMorning1",
     ),
     SavedClip(
         id = "meal-plan",
         title = "Plan a week of meals in ten minutes",
         snippet = "Two modular grain bases paired with three roasted proteins to mix weekday dinners.",
-        category = LibraryCategory.Recipes,
+        mentions = listOf("Sheet-pan batch roasting (technique) — Sunday prep for modular meals"),
+        tags = listOf("recipes", "meal-prep", "cooking", "dinners"),
         kind = ClipKind.Reel,
-        timeLabel = "Reel · Nov 29",
-        actionItems = listOf("Prep two roasted sheet pans on Sunday evening."),
+        timeLabel = "Nov 29",
+        sourceUrl = "https://www.instagram.com/reel/SampleMealPrep1/",
     ),
     SavedClip(
         id = "cold-email",
         title = "Three cold email tools worth trying",
         snippet = "Compares seat pricing, domain warm-up limits, and CSV bounce checks.",
-        category = LibraryCategory.AiTools,
+        mentions = listOf(
+            "Instantly (app) — Unlimited inbox warm-up tool",
+            "Smartlead (app) — Cold email sequencer and deliverability rotation",
+            "Apollo (website) — Lead database and verified contact lookups",
+        ),
+        tags = listOf("ai-tools", "outreach", "email", "saas"),
         kind = ClipKind.Reel,
-        timeLabel = "Reel · Nov 29",
-        tools = listOf("Instantly", "Smartlead", "Apollo"),
+        timeLabel = "Nov 29",
+        sourceUrl = "https://www.instagram.com/reel/SampleEmail1/",
     ),
     SavedClip(
         id = "cafes-hyd",
         title = "Quiet cafes with good wifi in Hyderabad",
         snippet = "Power outlets along the back wall, low music before 5 PM, reliable fiber backup.",
-        category = LibraryCategory.Places,
+        mentions = listOf("Roastery Coffee House (place) — Calm outdoor/indoor work tables with outlets"),
+        tags = listOf("places", "cafes", "remote-work", "hyderabad"),
         kind = ClipKind.Reel,
-        timeLabel = "Reel · Nov 28",
+        timeLabel = "Nov 28",
+        sourceUrl = "https://www.instagram.com/reel/SampleCafe1/",
     ),
     SavedClip(
         id = "product-photo",
         title = "Product photo tips for small shops",
         snippet = "Window side lighting setup plus clean background removal for shop catalogs.",
-        category = LibraryCategory.Ideas,
+        mentions = listOf("Side-light bounce card (technique) — Soft shadows with natural window light"),
+        tags = listOf("photography", "ecommerce", "lighting", "tips"),
         kind = ClipKind.Reel,
-        timeLabel = "Reel · Nov 27",
+        timeLabel = "Nov 27",
+        sourceUrl = "https://www.instagram.com/reel/SamplePhoto1/",
     ),
 )

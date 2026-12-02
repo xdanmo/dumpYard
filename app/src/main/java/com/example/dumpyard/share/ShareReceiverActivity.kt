@@ -14,49 +14,80 @@ import org.koin.android.ext.android.inject
 /** Receives links shared from Instagram, YouTube, or browsers, queues safely, and returns cleanly. */
 class ShareReceiverActivity : ComponentActivity() {
     private val intakeManager: ClipIntakeManager by inject()
+    private var activeShares = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleShareIntent(intent)
+    }
 
-        if (intent?.action != Intent.ACTION_SEND) {
-            finish()
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_SEND) {
+            if (activeShares == 0) finish()
             return
         }
 
-        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
-            ?: ""
-
+        val sharedText = extractSharedPayload(incoming)
+        activeShares += 1
         lifecycleScope.launch {
-            when (val result = intakeManager.intakeLink(sharedText, allowShareExtract = true)) {
-                is IntakeEnqueueResult.Queued -> {
-                    val msg = when {
-                        result.offlineSaved -> "Saved offline — tap Retry when connected"
-                        result.waitingWifi -> "Saved — waiting for Wi-Fi"
-                        else -> "Saved, processing in background"
+            try {
+                when (val result = intakeManager.intakeLink(sharedText, allowShareExtract = true)) {
+                    is IntakeEnqueueResult.Queued -> {
+                        val msg = when {
+                            result.offlineSaved -> "Saved offline — tap Retry when connected"
+                            result.waitingWifi -> "Saved — waiting for Wi-Fi"
+                            else -> "Saved — fetching in background"
+                        }
+                        Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
                     }
-                    Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+                    is IntakeEnqueueResult.Duplicate -> {
+                        Toast.makeText(
+                            applicationContext,
+                            "Already saved — opening clip",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        startActivity(
+                            Intent(this@ShareReceiverActivity, MainActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                putExtra(MainActivity.EXTRA_OPEN_CLIP_ID, result.existingClip.id)
+                            },
+                        )
+                    }
+                    is IntakeEnqueueResult.Invalid -> {
+                        Toast.makeText(applicationContext, result.reason, Toast.LENGTH_LONG).show()
+                    }
                 }
-                is IntakeEnqueueResult.Duplicate -> {
-                    Toast.makeText(
-                        applicationContext,
-                        "Already saved — opening clip",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    startActivity(
-                        Intent(this@ShareReceiverActivity, MainActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            putExtra(MainActivity.EXTRA_OPEN_CLIP_ID, result.existingClip.id)
-                        },
-                    )
-                }
-                is IntakeEnqueueResult.Invalid -> {
-                    Toast.makeText(applicationContext, result.reason, Toast.LENGTH_LONG).show()
+            } finally {
+                activeShares -= 1
+                if (activeShares <= 0) finish()
+            }
+        }
+    }
+
+    private fun extractSharedPayload(incoming: Intent): String {
+        val candidates = buildList {
+            incoming.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let(::add)
+            incoming.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) {
+                    val item = clip.getItemAt(i)
+                    item.text?.toString()?.let(::add)
+                    item.uri?.toString()?.let(::add)
                 }
             }
-            finish()
-        }
+            incoming.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()?.let(::add)
+            incoming.dataString?.let(::add)
+        }.map { it.trim() }.filter { it.isNotEmpty() }
+
+        return candidates.firstOrNull {
+            it.contains("http://", ignoreCase = true) || it.contains("https://", ignoreCase = true)
+        } ?: candidates.firstOrNull().orEmpty()
     }
 }

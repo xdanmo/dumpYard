@@ -10,19 +10,21 @@ enum class ClipPlatform(val label: String) {
 }
 
 private val IG_REEL_REGEX = Regex(
-    """^/(?:share/)?reels?/([A-Za-z0-9_-]+)(?:/.*)?$""",
+    """^/(?:[A-Za-z0-9._-]+/)?reels?/([A-Za-z0-9_-]+)(?:/.*)?$""",
     RegexOption.IGNORE_CASE,
 )
+private val IG_SHARE_TOKEN_REGEX = Regex("""^/share/([A-Za-z0-9_-]{4,})/?$""", RegexOption.IGNORE_CASE)
 private val IG_POST_REGEX = Regex("""^/p/([A-Za-z0-9_-]+)(?:/.*)?$""", RegexOption.IGNORE_CASE)
 private val IG_STORY_REGEX = Regex("""^/stories/.*$""", RegexOption.IGNORE_CASE)
-private val YT_SHORTS_OR_LIVE_REGEX = Regex("""^/(shorts|live)/([A-Za-z0-9_-]{6,})/?$""", RegexOption.IGNORE_CASE)
+private val YT_SHORTS_OR_LIVE_REGEX = Regex("""^/(shorts|live)/([A-Za-z0-9_-]{6,})(?:/.*)?$""", RegexOption.IGNORE_CASE)
 private val URL_IN_TEXT_REGEX = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
 
 /** Extracts the first URL inside share-sheet text (falls back to trimmed input). */
 fun extractShareUrl(sharedText: String?): String {
     val clean = sharedText.orEmpty().trim()
     if (clean.isEmpty()) return ""
-    return URL_IN_TEXT_REGEX.find(clean)?.value ?: clean
+    val extracted = URL_IN_TEXT_REGEX.find(clean)?.value ?: clean
+    return extracted.trimEnd('.', ',', ';', '!', '?', ')', ']', '>', '"', '\'')
 }
 
 /** Validates, classifies, and normalizes public Instagram Reel and YouTube Short/Video URLs. */
@@ -61,6 +63,11 @@ fun classifyClipLink(rawUrl: String): ClipLinkStatus {
 }
 
 private fun classifyInstagram(path: String): ClipLinkStatus {
+    if (path.startsWith("/accounts/", ignoreCase = true)) {
+        return ClipLinkStatus.Unsupported(
+            "Private or login-only Instagram links aren't supported — share a public Reel instead",
+        )
+    }
     IG_REEL_REGEX.matchEntire(path)?.let { match ->
         val id = match.groupValues[1]
         return ClipLinkStatus.Ready(
@@ -71,15 +78,22 @@ private fun classifyInstagram(path: String): ClipLinkStatus {
             normalizedUrl = "https://www.instagram.com/reel/$id/",
         )
     }
+    IG_SHARE_TOKEN_REGEX.matchEntire(path)?.let { match ->
+        val token = match.groupValues[1]
+        return ClipLinkStatus.Ready(
+            platform = ClipPlatform.INSTAGRAM,
+            kind = ClipKind.Reel,
+            videoId = token,
+            canonicalId = "instagram:share_$token",
+            normalizedUrl = "https://www.instagram.com/share/$token/",
+        )
+    }
     return when {
         IG_POST_REGEX.matches(path) -> ClipLinkStatus.Unsupported(
             "Instagram posts and carousels aren't supported yet — share a public Reel instead",
         )
         IG_STORY_REGEX.matches(path) -> ClipLinkStatus.Unsupported(
             "Instagram Stories expire and aren't supported — share a public Reel instead",
-        )
-        path.startsWith("/accounts/", ignoreCase = true) -> ClipLinkStatus.Unsupported(
-            "Private or login-only Instagram links aren't supported — share a public Reel instead",
         )
         else -> ClipLinkStatus.Unsupported(
             "Instagram profiles and feeds aren't supported — open a public Reel and share its link",

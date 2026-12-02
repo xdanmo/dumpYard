@@ -21,6 +21,13 @@ class PreviewLibraryTest {
         val igMobileShare = parseClipLink("https://m.instagram.com/share/reel/Cx2k9/?igsh=xyz") as ClipLinkStatus.Ready
         assertEquals(ig.canonicalId, igMobileShare.canonicalId)
 
+        val igProfileReel = parseClipLink("https://www.instagram.com/nasa/reel/Cx2k9/?igsh=abc") as ClipLinkStatus.Ready
+        assertEquals(ig.canonicalId, igProfileReel.canonicalId)
+
+        val igShareToken = parseClipLink("https://www.instagram.com/share/Token1234/") as ClipLinkStatus.Ready
+        assertEquals("instagram:share_Token1234", igShareToken.canonicalId)
+        assertEquals("https://www.instagram.com/share/Token1234/", igShareToken.normalizedUrl)
+
         val ytShort = parseClipLink("https://www.youtube.com/shorts/abcDEF123?feature=share") as ClipLinkStatus.Ready
         val ytWatch = parseClipLink("https://m.youtube.com/watch?si=abc&v=abcDEF123") as ClipLinkStatus.Ready
         val ytShortHost = parseClipLink("https://youtu.be/abcDEF123?t=5") as ClipLinkStatus.Ready
@@ -53,10 +60,13 @@ class PreviewLibraryTest {
     fun `extractShareUrl pulls url out of share sheet prose`() {
         val raw = "Check out this tip! https://www.instagram.com/reel/AbC_987/?igsh=xyz #ai"
         assertEquals("https://www.instagram.com/reel/AbC_987/?igsh=xyz", extractShareUrl(raw))
+
+        val wrapped = "Watch this (https://www.youtube.com/shorts/abcDEF123?si=1)!"
+        assertEquals("https://www.youtube.com/shorts/abcDEF123?si=1", extractShareUrl(wrapped))
     }
 
     @Test
-    fun `searchClips matches title, summary without mid-word slice, and tools`() {
+    fun `searchClips matches title, summary without mid-word slice, mentioned items, and tags`() {
         val all = searchClips(PREVIEW_LIBRARY_CLIPS, "")
         assertEquals(PREVIEW_LIBRARY_CLIPS.count { !it.isAnalyzing }, all.size)
 
@@ -67,13 +77,13 @@ class PreviewLibraryTest {
         assertFalse(matches[1].matchedInTitle)
         assertTrue(matches[1].subline.startsWith("Summary:"))
 
-        val toolMatches = searchClips(PREVIEW_LIBRARY_CLIPS, "Smartlead")
-        assertEquals(1, toolMatches.size)
-        assertEquals("Tool: Smartlead", toolMatches[0].subline)
+        val mentionMatches = searchClips(PREVIEW_LIBRARY_CLIPS, "Smartlead")
+        assertEquals(1, mentionMatches.size)
+        assertTrue(mentionMatches[0].subline.startsWith("Mentioned: Smartlead"))
     }
 
     @Test
-    fun `answerFromLibrary resolves initial matches and context follow-ups`() {
+    fun `answerFromLibrary resolves initial matches and video link follow-up`() {
         val (reply, source) = answerFromLibrary(PREVIEW_LIBRARY_CLIPS, "photo backgrounds")
         assertEquals("bg-remover", source?.id)
         assertTrue(reply.contains("background", ignoreCase = true))
@@ -81,11 +91,7 @@ class PreviewLibraryTest {
         val (linkReply, linkSource) = answerFromLibrary(PREVIEW_LIBRARY_CLIPS, "Show the link", contextClip = source)
         assertNotNull(linkSource)
         assertEquals("bg-remover", linkSource?.id)
-        assertTrue(linkReply.contains("Caption link"))
-
-        val (altReply, altSource) = answerFromLibrary(PREVIEW_LIBRARY_CLIPS, "Alternatives", contextClip = source)
-        assertEquals("bg-remover", altSource?.id)
-        assertTrue(altReply.contains("PhotoRoom"))
+        assertEquals("https://www.instagram.com/reel/SampleBgCut1/", linkReply)
 
         val (missingReply, missingSource) = answerFromLibrary(PREVIEW_LIBRARY_CLIPS, "quantum physics")
         assertNull(missingSource)

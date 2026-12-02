@@ -61,6 +61,7 @@ fun DumpYardNavHost(
 ) {
     val navController = rememberNavController()
     val clips by libraryViewModel.clips.collectAsState()
+    val hybridSearchIds by libraryViewModel.hybridSearchIds.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val reducedMotion = LocalReducedMotion.current
@@ -145,6 +146,8 @@ fun DumpYardNavHost(
                 snackbarHostState = snackbarHostState,
                 pendingOpenClipId = pendingOpenClipId,
                 onConsumedOpenClip = { pendingOpenClipId = null },
+                hybridSearchIds = hybridSearchIds,
+                onSearchQueryChanged = libraryViewModel::updateHybridSearch,
                 onOpenSettings = {
                     navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
                 },
@@ -157,9 +160,9 @@ fun DumpYardNavHost(
                         when (val result = libraryViewModel.addClipLink(rawUrl)) {
                             is IntakeEnqueueResult.Queued -> {
                                 val msg = when {
-                                    result.offlineSaved -> "Offline — item saved locally for retry"
+                                    result.offlineSaved -> "Offline — source link saved for retry"
                                     result.waitingWifi -> "Saved — waiting for Wi-Fi"
-                                    else -> "Saved — fetching metadata & small video"
+                                    else -> "Saved — analyzing video with Gemini"
                                 }
                                 snackbarHostState.showSnackbar(msg)
                             }
@@ -174,6 +177,12 @@ fun DumpYardNavHost(
                     }
                 },
                 onRetryClip = { clipId -> libraryViewModel.retryClip(clipId) },
+                onRetryAllFailed = { libraryViewModel.retryAllFailed() },
+                onReanalyzeClip = { clipId ->
+                    libraryViewModel.reanalyzeClip(clipId)
+                    scope.launch { snackbarHostState.showSnackbar("Queued for re-analysis") }
+                },
+                onSaveClipEdits = libraryViewModel::saveClipEdits,
                 onRemoveClip = { removed ->
                     libraryViewModel.removeClip(removed)
                     scope.launch {
@@ -204,6 +213,15 @@ fun DumpYardNavHost(
                 clips = clips,
                 initialPrompt = entry.arguments?.getString("prompt"),
                 onBack = popBackSafe,
+                onAskQuestion = if (libraryViewModel.hasRagEngine) {
+                    libraryViewModel::askLibrary
+                } else {
+                    null
+                },
+                onRetryClip = libraryViewModel::retryClip,
+                onReanalyzeClip = libraryViewModel::reanalyzeClip,
+                onSaveClipEdits = libraryViewModel::saveClipEdits,
+                onRemoveClip = libraryViewModel::removeClip,
             )
         }
         composable(Routes.SETTINGS) {

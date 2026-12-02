@@ -2,10 +2,14 @@ package com.example.dumpyard.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.dumpyard.BuildConfig
 import com.example.dumpyard.ai.GeminiKeyTester
 import com.example.dumpyard.ai.validateModelName
+import com.example.dumpyard.backup.BackupManager
+import com.example.dumpyard.data.ClipRepository
 import com.example.dumpyard.downloader.DownloaderUpdateResult
 import com.example.dumpyard.queue.ClipIntakeManager
+import com.example.dumpyard.settings.AppDiagnostics
 import com.example.dumpyard.settings.AppPreferences
 import com.example.dumpyard.ui.common.KeyTestStatus
 import com.example.dumpyard.ui.common.toStatus
@@ -15,6 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.InputStream
+import java.io.OutputStream
 
 data class SettingsUiState(
     val modelInput: String = "",
@@ -28,17 +34,27 @@ data class SettingsUiState(
     val cookiesInput: String = "",
     val cookiesNotice: String? = null,
     val cookiesIsError: Boolean = false,
+    val tagCounts: List<Pair<String, Int>> = emptyList(),
+    val libraryMessage: String? = null,
+    val libraryIsError: Boolean = false,
+    val isBackupBusy: Boolean = false,
+    val backupMessage: String? = null,
+    val backupIsError: Boolean = false,
+    val diagnosticsText: String = "",
 )
 
 class SettingsViewModel(
     private val preferences: AppPreferences,
     private val keyTester: GeminiKeyTester,
     private val intakeManager: ClipIntakeManager? = null,
+    private val repository: ClipRepository? = null,
+    private val backupManager: BackupManager? = null,
 ) : ViewModel() {
 
     val maskedKey: StateFlow<String?> = preferences.maskedKeyTail
     val savedModelName: StateFlow<String> = preferences.modelName
     val wifiOnlyDownloads: StateFlow<Boolean> = preferences.wifiOnlyDownloads
+    val batterySaverAware: StateFlow<Boolean> = preferences.batterySaverAware
     val ytdlpVersion: StateFlow<String?> = preferences.ytdlpVersion
     val lastYtdlpUpdateCheckMs: StateFlow<Long> = preferences.lastYtdlpUpdateCheckMs
     val hasCookies: StateFlow<Boolean> = preferences.hasCookies
@@ -49,23 +65,152 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     init {
-        // Clear any stale verification result after key replacement.
         viewModelScope.launch {
             preferences.maskedKeyTail.drop(1).collect {
                 _uiState.update { it.copy(savedKeyStatus = null) }
             }
         }
+        refreshTags()
+        refreshDiagnostics()
     }
 
     fun setWifiOnlyDownloads(enabled: Boolean) {
         preferences.setWifiOnlyDownloads(enabled)
     }
 
+    fun setBatterySaverAware(enabled: Boolean) {
+        preferences.setBatterySaverAware(enabled)
+    }
+
+    fun refreshTags() {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            val counts = repo.listAllClips()
+                .asSequence()
+                .flatMap { it.tags.asSequence() }
+                .map { it.lowercase() }
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .map { it.key to it.value }
+            _uiState.update { it.copy(tagCounts = counts) }
+        }
+    }
+
+    fun renameOrMergeTag(sourceTag: String, targetRaw: String) {
+        val repo = repository ?: return
+        val cleanTarget = targetRaw.trim().lowercase().trimStart('#')
+        if (cleanTarget.isEmpty()) {
+            _uiState.update { it.copy(libraryMessage = "Enter a target tag name.", libraryIsError = true) }
+            return
+        }
+        viewModelScope.launch {
+            val updated = repo.mergeTagAcrossClips(sourceTag, cleanTarget)
+            refreshTags()
+            _uiState.update {
+                it.copy(
+                    libraryMessage = "Updated \"$sourceTag\" -> \"$cleanTarget\" across $updated clips.",
+                    libraryIsError = false,
+                )
+            }
+        }
+    }
+
+    fun deleteTag(tag: String) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            val updated = repo.deleteTagAcrossClips(tag)
+            refreshTags()
+            _uiState.update {
+                it.copy(
+                    libraryMessage = "Removed tag \"$tag\" from $updated clips.",
+                    libraryIsError = false,
+                )
+            }
+        }
+    }
+
+    fun exportBackup(output: OutputStream) {
+        val manager = backupManager ?: return
+        if (_uiState.value.isBackupBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBackupBusy = true, backupMessage = null, backupIsError = false) }
+            runCatching {
+                manager.exportToZip(output)
+            }.onSuccess { res ->
+                refreshDiagnostics()
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        backupMessage = "Exported ${res.clipCount} clips. Keys & cookies excluded.",
+                        backupIsError = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        backupMessage = err.message ?: "Backup export failed.",
+                        backupIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun importBackup(input: InputStream) {
+        val manager = backupManager ?: return
+        if (_uiState.value.isBackupBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBackupBusy = true, backupMessage = null, backupIsError = false) }
+            runCatching {
+                manager.importFromZip(input)
+            }.onSuccess { res ->
+                refreshTags()
+                refreshDiagnostics()
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        backupMessage = "Imported ${res.importedCount} clips (${res.skippedCount} duplicates skipped).",
+                        backupIsError = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        backupMessage = err.message ?: "Backup file could not be imported.",
+                        backupIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshDiagnostics() {
+        viewModelScope.launch {
+            val clips = repository?.listAllClips().orEmpty()
+            val failed = clips.count { it.errorKind != null }
+            val report = AppDiagnostics.formatReport(
+                appVersion = BuildConfig.VERSION_NAME,
+                modelName = preferences.modelName.value,
+                ytdlpVersion = preferences.ytdlpVersion.value,
+                clipCount = clips.size,
+                failedCount = failed,
+            )
+            _uiState.update { it.copy(diagnosticsText = report) }
+        }
+    }
+
+    fun clearDiagnostics() {
+        AppDiagnostics.clear()
+        refreshDiagnostics()
+    }
+
     fun refreshDownloaderVersion() {
         val manager = intakeManager ?: return
-        viewModelScope.launch {
-            manager.refreshDownloaderVersion()
-        }
+        viewModelScope.launch { manager.refreshDownloaderVersion() }
     }
 
     fun updateDownloader() {
@@ -102,6 +247,7 @@ class SettingsViewModel(
                     )
                 }
             }
+            refreshDiagnostics()
         }
     }
 

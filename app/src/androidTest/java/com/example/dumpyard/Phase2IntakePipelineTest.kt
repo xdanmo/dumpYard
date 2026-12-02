@@ -1,24 +1,33 @@
 package com.example.dumpyard
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.dumpyard.ai.GeminiVideoAnalysis
+import com.example.dumpyard.ai.LibraryChatClient
+import com.example.dumpyard.ai.RagChatReply
+import com.example.dumpyard.ai.TextEmbedder
+import com.example.dumpyard.ai.VideoAnalysisResult
+import com.example.dumpyard.ai.VideoAnalyzer
+import com.example.dumpyard.backup.BackupManager
+import com.example.dumpyard.data.ClipEditDraft
 import com.example.dumpyard.data.ClipIntakeStatus
 import com.example.dumpyard.data.ClipRepository
 import com.example.dumpyard.data.DownloadErrorKind
 import com.example.dumpyard.data.DumpYardDatabase
 import com.example.dumpyard.downloader.DownloaderUpdateResult
-import com.example.dumpyard.downloader.MediaDownloadResult
 import com.example.dumpyard.downloader.MediaDownloader
-import com.example.dumpyard.downloader.VideoMetadata
+import com.example.dumpyard.downloader.TempVideoDownload
 import com.example.dumpyard.downloader.YtDlpDownloader
 import com.example.dumpyard.queue.ClipIntakeManager
 import com.example.dumpyard.queue.IntakeEnqueueResult
 import com.example.dumpyard.queue.NetworkStatusProvider
 import com.example.dumpyard.queue.WorkScheduler
+import com.example.dumpyard.search.LibrarySearchEngine
 import com.example.dumpyard.settings.AppPreferences
 import com.example.dumpyard.settings.KeyVault
 import com.example.dumpyard.share.ShareReceiverActivity
@@ -32,7 +41,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipInputStream
 
 @RunWith(AndroidJUnit4::class)
 class Phase2IntakePipelineTest {
@@ -47,10 +60,10 @@ class Phase2IntakePipelineTest {
         context = InstrumentationRegistry.getInstrumentation().targetContext
         context.getSharedPreferences(KeyVault.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(AppPreferences.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
-        context.deleteDatabase(DumpYardDatabase.DB_NAME)
         db = Room.inMemoryDatabaseBuilder(context, DumpYardDatabase::class.java).build()
         keyVault = KeyVault(context)
         preferences = AppPreferences(context, keyVault)
+        preferences.saveApiKey("AIzaSyPipeKey1234")
         preferences.setWifiOnlyDownloads(false)
         repository = ClipRepository(db.clipDao(), preferences)
     }
@@ -61,139 +74,165 @@ class Phase2IntakePipelineTest {
     }
 
     @Test
-    fun offlineAirplaneSavePersistsAndRecoversWithMetadataAndDownloadOnRetry() = runBlocking {
+    fun youtubeGoesDirectlyToGeminiWithoutDownloadAndDeduplicatesAcrossUrls() = runBlocking {
         var online = false
         val fakeNetwork = object : NetworkStatusProvider {
             override fun isOnline(): Boolean = online
             override fun isUnmetered(): Boolean = online
         }
-        val scheduled = mutableListOf<String>()
-        val fakeScheduler = WorkScheduler { clipId, _ -> scheduled += clipId }
-        val mediaFile = File(context.cacheDir, "fake_clip.mp4").apply { writeBytes(ByteArray(2048)) }
-        val thumbFile = File(context.cacheDir, "fake_thumb.jpg").apply { writeBytes(ByteArray(512)) }
-        var seenCookies: String? = null
-
-        preferences.saveCookies("# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tabc")
+        var downloadCalls = 0
         val fakeDownloader = object : MediaDownloader {
             override suspend fun currentVersion(): String = "2026.01.01"
             override suspend fun updateBinary(): DownloaderUpdateResult = DownloaderUpdateResult.AlreadyUpToDate("2026.01.01")
-            override suspend fun fetchMetadata(url: String, cookiesContent: String?): VideoMetadata {
-                seenCookies = cookiesContent
-                return VideoMetadata(
-                    title = "Morning espresso dialing guide",
-                    caption = "Grind finer and pre-warm portafilter #espresso #coffee",
-                    uploader = "@barista_lab",
-                    hashtags = listOf("espresso", "coffee"),
-                    durationSec = 42,
-                    uploadDate = "Nov 30, 2025",
-                    thumbnailUrl = "https://cdn.example/thumb.jpg",
+            override suspend fun downloadTempMp4(url: String, canonicalId: String, cookiesContent: String?): TempVideoDownload {
+                downloadCalls += 1
+                error("Direct YouTube link must not call downloadTempMp4")
+            }
+
+            override fun clearTempCache() {}
+        }
+        var analyzedUrl: String? = null
+        val fakeAnalyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(youtubeUrl: String, apiKey: String, model: String, existingTags: List<String>): VideoAnalysisResult {
+                analyzedUrl = youtubeUrl
+                return VideoAnalysisResult.Success(
+                    GeminiVideoAnalysis(
+                        title = "Morning Focus Routine",
+                        summary = "Explains delaying coffee and tackling deep work first.",
+                        mentions = listOf("Deep Work (book) — Focused work framework"),
+                        tags = listOf("focus", "habits"),
+                    ),
                 )
             }
 
-            override suspend fun downloadSmallMp4(url: String, canonicalId: String, cookiesContent: String?): MediaDownloadResult =
-                MediaDownloadResult(mediaFile.absolutePath, mediaFile.length())
-
-            override suspend fun saveSmallThumbnail(thumbnailUrl: String?, canonicalId: String): String =
-                thumbFile.absolutePath
+            override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>) =
+                error("Should analyze YouTube directly")
         }
 
-        val manager = ClipIntakeManager(repository, fakeDownloader, preferences, fakeNetwork, fakeScheduler)
+        val manager = ClipIntakeManager(repository, fakeDownloader, fakeAnalyzer, preferences, fakeNetwork, WorkScheduler { _, _ -> })
 
-        // 1. Offline airplane intake still saves item in Room with Retry state
-        val queued = manager.intakeLink("https://www.youtube.com/shorts/Vid999888?feature=share")
-        assertTrue(queued is IntakeEnqueueResult.Queued)
-        assertTrue((queued as IntakeEnqueueResult.Queued).offlineSaved)
+        val queued = manager.intakeLink("https://www.youtube.com/shorts/Vid999888?feature=share") as IntakeEnqueueResult.Queued
+        assertTrue(queued.offlineSaved)
         val offlineSaved = repository.findByCanonicalId("youtube:Vid999888")!!
         assertEquals(ClipIntakeStatus.FAILED, offlineSaved.intakeStatus)
-        assertEquals(DownloadErrorKind.NETWORK, offlineSaved.errorKind)
-        assertEquals("Retry now", offlineSaved.retryActionLabel)
+        assertEquals("https://www.youtube.com/shorts/Vid999888", offlineSaved.sourceUrl)
 
-        // 2. Duplicate via watch URL and youtu.be must return existing item instead of inserting twice
-        val dupWatch = manager.intakeLink("https://www.youtube.com/watch?v=Vid999888")
-        assertTrue(dupWatch is IntakeEnqueueResult.Duplicate)
-        assertEquals(offlineSaved.id, (dupWatch as IntakeEnqueueResult.Duplicate).existingClip.id)
+        val dupWatch = manager.intakeLink("https://www.youtube.com/watch?v=Vid999888") as IntakeEnqueueResult.Duplicate
+        assertEquals(offlineSaved.id, dupWatch.existingClip.id)
+        val dupShort = manager.intakeLink("https://youtu.be/Vid999888") as IntakeEnqueueResult.Duplicate
+        assertEquals(offlineSaved.id, dupShort.existingClip.id)
 
-        val dupShort = manager.intakeLink("https://youtu.be/Vid999888")
-        assertTrue(dupShort is IntakeEnqueueResult.Duplicate)
-
-        // 3. Reconnect and retry completes metadata, thumbnail, encrypted cookies pass-through, and MP4
         online = true
         assertTrue(manager.retryClip(offlineSaved.id))
         assertTrue(manager.processClip(offlineSaved.id))
 
+        assertEquals(0, downloadCalls)
+        assertEquals("https://www.youtube.com/watch?v=Vid999888", analyzedUrl)
+
         val completed = repository.findByCanonicalId("youtube:Vid999888")!!
         assertEquals(ClipIntakeStatus.READY, completed.intakeStatus)
-        assertEquals("Morning espresso dialing guide", completed.title)
-        assertEquals("@barista_lab", completed.uploader)
-        assertEquals(listOf("espresso", "coffee"), completed.hashtags)
-        assertEquals(42, completed.durationSec)
-        assertEquals(thumbFile.absolutePath, completed.thumbnailPath)
-        assertEquals(mediaFile.absolutePath, completed.mediaPath)
-        assertTrue(seenCookies?.contains("sessionid") == true)
-        assertTrue(File(context.cacheDir, "cookies_tmp").listFiles().orEmpty().isEmpty())
+        assertEquals("Morning Focus Routine", completed.title)
+        assertEquals("Explains delaying coffee and tackling deep work first.", completed.snippet)
+        assertEquals(listOf("Deep Work (book) — Focused work framework"), completed.mentions)
+        assertEquals(listOf("focus", "habits"), completed.tags)
+        assertEquals("https://www.youtube.com/shorts/Vid999888", completed.sourceUrl)
     }
 
     @Test
-    fun metadataIsPreservedWhenDownloadFailsAndAutoUpdateRecoversAfterRepeatedFailures() = runBlocking {
+    fun instagramTempDownloadsWithAudioSendsToGeminiDeletesTempFileAndAutoUpdatesOnRepeatedFailures() = runBlocking {
         preferences.recordDownloaderStatus("2025.10.01", System.currentTimeMillis())
+        preferences.saveCookies("# Netscape\n.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tabc")
         val onlineNet = object : NetworkStatusProvider {
             override fun isOnline(): Boolean = true
             override fun isUnmetered(): Boolean = true
         }
-        val fakeScheduler = WorkScheduler { _, _ -> }
-        val mediaFile = File(context.cacheDir, "fake_recovered.mp4").apply { writeBytes(ByteArray(1024)) }
-        var downloadAttempts = 0
+        val tempMp4 = File(context.cacheDir, "ig_temp_clip.mp4").apply { writeBytes(ByteArray(2048)) }
+        var seenCookies: String? = null
         var updatedTriggered = false
 
-        val flakyDownloader = object : MediaDownloader {
+        val downloader = object : MediaDownloader {
             override suspend fun currentVersion(): String = if (updatedTriggered) "2026.02.01" else "2025.10.01"
             override suspend fun updateBinary(): DownloaderUpdateResult {
                 updatedTriggered = true
                 return DownloaderUpdateResult.Updated("2026.02.01")
             }
 
-            override suspend fun fetchMetadata(url: String, cookiesContent: String?): VideoMetadata =
-                VideoMetadata(
-                    title = "AI code review tricks",
-                    caption = "Caption link saved here #devtools",
-                    uploader = "@devtips",
-                    hashtags = listOf("devtools"),
-                    durationSec = 28,
-                    uploadDate = "Dec 1, 2025",
-                    thumbnailUrl = null,
-                )
-
-            override suspend fun downloadSmallMp4(url: String, canonicalId: String, cookiesContent: String?): MediaDownloadResult {
-                downloadAttempts += 1
+            override suspend fun downloadTempMp4(url: String, canonicalId: String, cookiesContent: String?): TempVideoDownload {
+                seenCookies = cookiesContent
                 if (!updatedTriggered) {
                     throw RuntimeException("HTTP Error 429: Too Many Requests")
                 }
-                return MediaDownloadResult(mediaFile.absolutePath, mediaFile.length())
+                tempMp4.writeBytes(ByteArray(2048))
+                return TempVideoDownload(tempMp4.absolutePath, hasAudioTrack = true)
             }
 
-            override suspend fun saveSmallThumbnail(thumbnailUrl: String?, canonicalId: String): String? = null
+            override fun clearTempCache() {}
+        }
+        val analyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(youtubeUrl: String, apiKey: String, model: String, existingTags: List<String>) =
+                error("Unused")
+
+            override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>): VideoAnalysisResult {
+                assertTrue(videoFile.exists())
+                return VideoAnalysisResult.Success(
+                    GeminiVideoAnalysis(
+                        title = "Background Remover App",
+                        summary = "Demonstrates removing backgrounds cleanly using PhotoRoom.",
+                        mentions = listOf("PhotoRoom (app) — Background remover"),
+                        tags = listOf("photo", "ai"),
+                    ),
+                )
+            }
         }
 
-        val manager = ClipIntakeManager(repository, flakyDownloader, preferences, onlineNet, fakeScheduler)
-        val first = manager.intakeLink("https://www.instagram.com/reel/MetaKeep1/") as IntakeEnqueueResult.Queued
-        assertFalse(manager.processClip(first.clip.id))
+        val manager = ClipIntakeManager(repository, downloader, analyzer, preferences, onlineNet, WorkScheduler { _, _ -> })
+        val queued = manager.intakeLink("https://www.instagram.com/reel/TempClean1/") as IntakeEnqueueResult.Queued
+        assertFalse(manager.processClip(queued.clip.id))
 
-        // Metadata MUST survive download failure with METADATA_ONLY state
-        val afterFail = repository.findByCanonicalId("instagram:MetaKeep1")!!
-        assertEquals(ClipIntakeStatus.METADATA_ONLY, afterFail.intakeStatus)
-        assertEquals("AI code review tricks", afterFail.title)
-        assertEquals("Caption link saved here #devtools", afterFail.caption)
-        assertEquals("@devtips", afterFail.uploader)
-        assertEquals(DownloadErrorKind.RATE_LIMITED, afterFail.errorKind)
-        assertEquals("Retry later", afterFail.retryActionLabel)
+        val failed = repository.findByCanonicalId("instagram:TempClean1")!!
+        assertEquals(ClipIntakeStatus.FAILED, failed.intakeStatus)
+        assertEquals(DownloadErrorKind.RATE_LIMITED, failed.errorKind)
+        assertEquals("https://www.instagram.com/reel/TempClean1/", failed.sourceUrl)
 
-        // Third consecutive failure triggers automatic update + immediate recovery
         preferences.consecutiveDownloadFailures = AppPreferences.AUTO_UPDATE_FAILURE_THRESHOLD - 1
-        assertTrue(manager.processClip(first.clip.id))
+        assertTrue(manager.processClip(queued.clip.id))
         assertTrue(updatedTriggered)
-        assertEquals("2026.02.01", preferences.ytdlpVersion.value)
-        assertEquals(ClipIntakeStatus.READY, repository.findByCanonicalId("instagram:MetaKeep1")!!.intakeStatus)
-        assertEquals(0, preferences.consecutiveDownloadFailures)
+        assertTrue(seenCookies?.contains("sessionid") == true)
+        assertFalse("Temp video file MUST be deleted immediately after Gemini analysis", tempMp4.exists())
+
+        val ready = repository.findByCanonicalId("instagram:TempClean1")!!
+        assertEquals(ClipIntakeStatus.READY, ready.intakeStatus)
+        assertEquals("Background Remover App", ready.title)
+        assertEquals(listOf("PhotoRoom (app) — Background remover"), ready.mentions)
+        assertEquals("https://www.instagram.com/reel/TempClean1/", ready.sourceUrl)
+    }
+
+    @Test
+    fun tempVideoWithoutAudioTrackIsRejectedAndCleanedUp() = runBlocking {
+        val onlineNet = object : NetworkStatusProvider {
+            override fun isOnline(): Boolean = true
+            override fun isUnmetered(): Boolean = true
+        }
+        val silentFile = File(context.cacheDir, "silent_only.mp4").apply { writeBytes(ByteArray(1024)) }
+        val downloader = object : MediaDownloader {
+            override suspend fun currentVersion(): String = "2026.01.01"
+            override suspend fun updateBinary(): DownloaderUpdateResult = DownloaderUpdateResult.AlreadyUpToDate("2026.01.01")
+            override suspend fun downloadTempMp4(url: String, canonicalId: String, cookiesContent: String?) =
+                TempVideoDownload(silentFile.absolutePath, hasAudioTrack = false)
+            override fun clearTempCache() {}
+        }
+        val analyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(youtubeUrl: String, apiKey: String, model: String, existingTags: List<String>) = error("Unused")
+            override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>) =
+                error("Should not upload silent stream without audio track")
+        }
+
+        val manager = ClipIntakeManager(repository, downloader, analyzer, preferences, onlineNet, WorkScheduler { _, _ -> })
+        val queued = manager.intakeLink("https://www.instagram.com/reel/NoAudio99/") as IntakeEnqueueResult.Queued
+        assertFalse(manager.processClip(queued.clip.id))
+        assertFalse("Silent temp file must still be deleted in finally", silentFile.exists())
+        val saved = repository.findByCanonicalId("instagram:NoAudio99")!!
+        assertEquals(DownloadErrorKind.UNSUPPORTED, saved.errorKind)
     }
 
     @Test
@@ -206,13 +245,17 @@ class Phase2IntakePipelineTest {
 
     @Test
     fun shareReceiverActivitySavesSharedUrlToDatabase() {
+        val realDb = GlobalContext.get().get<DumpYardDatabase>()
+        runBlocking {
+            realDb.clipDao().deleteById("instagram:SharedSheet99")
+            realDb.clipDao().deleteById("youtube:ShareShort99")
+        }
         val shareIntent = Intent(context, ShareReceiverActivity::class.java).apply {
             action = Intent.ACTION_SEND
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, "Watch this reel: https://www.instagram.com/reel/SharedSheet99/?igsh=test")
         }
         ActivityScenario.launch<ShareReceiverActivity>(shareIntent).use {
-            val realDb = DumpYardDatabase.create(context)
             runBlocking {
                 var found = realDb.clipDao().findByCanonicalId("instagram:SharedSheet99")
                 var attempts = 0
@@ -224,7 +267,28 @@ class Phase2IntakePipelineTest {
                 assertNotNull("ShareReceiverActivity should persist shared Reel in Room", found)
                 assertEquals("https://www.instagram.com/reel/SharedSheet99/", found!!.normalizedUrl)
             }
-            realDb.close()
+        }
+
+        val ytClipShareIntent = Intent(context, ShareReceiverActivity::class.java).apply {
+            action = Intent.ACTION_SEND
+            type = "text/*"
+            clipData = ClipData.newPlainText(
+                "Short",
+                "Watch (https://www.youtube.com/shorts/ShareShort99?si=abc)!",
+            )
+        }
+        ActivityScenario.launch<ShareReceiverActivity>(ytClipShareIntent).use {
+            runBlocking {
+                var found = realDb.clipDao().findByCanonicalId("youtube:ShareShort99")
+                var attempts = 0
+                while (found == null && attempts < 20) {
+                    kotlinx.coroutines.delay(100)
+                    found = realDb.clipDao().findByCanonicalId("youtube:ShareShort99")
+                    attempts += 1
+                }
+                assertNotNull("ShareReceiverActivity should persist ClipData Short in Room", found)
+                assertEquals("https://www.youtube.com/shorts/ShareShort99", found!!.normalizedUrl)
+            }
         }
     }
 
@@ -237,5 +301,118 @@ class Phase2IntakePipelineTest {
         preferences.clearCookies()
         assertFalse(preferences.hasCookies.value)
         assertNull(preferences.readCookiesForRequest())
+    }
+
+    @Test
+    fun hybridSearchRagEditingTagMergeAndBackupKeepStrictlyMinimalFields(): Unit = runBlocking {
+        val onlineNet = object : NetworkStatusProvider {
+            override fun isOnline(): Boolean = true
+            override fun isUnmetered(): Boolean = true
+        }
+        val fakeDownloader = object : MediaDownloader {
+            override suspend fun currentVersion(): String = "2026.01.01"
+            override suspend fun updateBinary(): DownloaderUpdateResult = DownloaderUpdateResult.AlreadyUpToDate("2026.01.01")
+            override suspend fun downloadTempMp4(url: String, canonicalId: String, cookiesContent: String?) =
+                TempVideoDownload("", true)
+            override fun clearTempCache() {}
+        }
+        val seenExistingTagsCalls = mutableListOf<List<String>>()
+        val fakeAnalyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(youtubeUrl: String, apiKey: String, model: String, existingTags: List<String>): VideoAnalysisResult {
+                seenExistingTagsCalls += existingTags
+                return if (youtubeUrl.contains("ObsidianClip2")) {
+                    VideoAnalysisResult.Success(
+                        GeminiVideoAnalysis(
+                            title = "Obsidian Markdown Tips",
+                            summary = "Organizing local vault notes.",
+                            mentions = listOf("Obsidian (app) — Local markdown workspace"),
+                            tags = listOf("notes", "ai-tools"),
+                        ),
+                    )
+                } else {
+                    VideoAnalysisResult.Success(
+                        GeminiVideoAnalysis(
+                            title = "Raycast Quick AI",
+                            summary = "Fast launcher workflows and clipboard history.",
+                            mentions = listOf("Raycast (app) — Programmable app launcher & clipboard manager"),
+                            tags = listOf("launcher", "ai-tools"),
+                        ),
+                    )
+                }
+            }
+            override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>) =
+                error("Unused")
+        }
+        val embedder = TextEmbedder { text, _, _ ->
+            if (text.contains("clipboard", ignoreCase = true) || text.contains("paste manager", ignoreCase = true)) {
+                floatArrayOf(1f, 0f, 0f)
+            } else {
+                floatArrayOf(0f, 1f, 0f)
+            }
+        }
+        val chatClient = LibraryChatClient { _, retrieved, _, _, _ ->
+            val first = retrieved.firstOrNull() ?: return@LibraryChatClient null
+            RagChatReply(
+                answer = "Try ${first.title}.",
+                citedClipIds = listOf(first.id),
+                followUpSuggestions = listOf("Show the link"),
+            )
+        }
+
+        val manager = ClipIntakeManager(repository, fakeDownloader, fakeAnalyzer, preferences, onlineNet, WorkScheduler { _, _ -> }, embedder)
+        val searchEngine = LibrarySearchEngine(repository, embedder, chatClient, preferences, onlineNet)
+        val backupManager = BackupManager(repository, manager)
+
+        // First real upload must not receive sample preview tags; second upload must receive real saved tags
+        val queued = manager.intakeLink("https://youtu.be/RaycastClip1") as IntakeEnqueueResult.Queued
+        assertTrue(manager.processClip(queued.clip.id))
+        assertEquals(emptyList<String>(), seenExistingTagsCalls.first())
+
+        val queued2 = manager.intakeLink("https://youtu.be/ObsidianClip2") as IntakeEnqueueResult.Queued
+        assertTrue(manager.processClip(queued2.clip.id))
+        assertTrue("launcher" in seenExistingTagsCalls.last())
+        assertTrue("ai-tools" in seenExistingTagsCalls.last())
+        val ftsHits = repository.searchFtsIds("Rayca")
+        assertTrue(ftsHits.contains("youtube:RaycastClip1"))
+
+        val allClips = repository.listAllClips()
+        val semanticHits = searchEngine.hybridSearch(allClips, "paste manager")
+        assertTrue(semanticHits.any { it.id == "youtube:RaycastClip1" })
+        val ragReply = searchEngine.askQuestion(allClips, "what app helps with paste manager?")
+        assertTrue(ragReply.usedGemini)
+        assertEquals("youtube:RaycastClip1", ragReply.citedClips.first().id)
+
+        repository.updateClipDetails(
+            "youtube:RaycastClip1",
+            ClipEditDraft(
+                title = "Raycast Pro Workflows",
+                summary = "Fast mac launcher",
+                mentions = listOf("Raycast (app) — Clipboard history and AI commands"),
+                tags = listOf("ai-tools", "workflow"),
+            ),
+        )
+        repository.mergeTagAcrossClips("ai-tools", "productivity")
+        val edited = repository.findByCanonicalId("youtube:RaycastClip1")!!
+        assertEquals("Raycast Pro Workflows", edited.title)
+        assertTrue("productivity" in edited.tags)
+
+        preferences.saveApiKey("AIzaSySecretBackupTestKey")
+        preferences.saveCookies("sessionid=SecretCookieVal")
+        val baos = ByteArrayOutputStream()
+        val exported = backupManager.exportToZip(baos)
+        assertEquals(2, exported.clipCount)
+        val zipBytes = baos.toByteArray()
+        val dumpedText = ZipInputStream(ByteArrayInputStream(zipBytes)).use { zin ->
+            zin.nextEntry
+            zin.bufferedReader().readText()
+        }
+        assertFalse(dumpedText.contains("AIzaSySecretBackupTestKey"))
+        assertFalse(dumpedText.contains("SecretCookieVal"))
+        assertFalse(dumpedText.contains("websites_json"))
+        assertFalse(dumpedText.contains("category_name"))
+
+        val dupImport = backupManager.importFromZip(ByteArrayInputStream(zipBytes))
+        assertEquals(0, dupImport.importedCount)
+        assertEquals(2, dupImport.skippedCount)
     }
 }
