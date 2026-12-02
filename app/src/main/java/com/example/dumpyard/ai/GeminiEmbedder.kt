@@ -1,5 +1,6 @@
 package com.example.dumpyard.ai
 
+import com.example.dumpyard.settings.AppDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,7 +45,8 @@ class GeminiEmbedder internal constructor(
                 parseEmbeddingValues(resp.body)
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                AppDiagnostics.logError("Embedder", t, key)
                 null
             }
         }

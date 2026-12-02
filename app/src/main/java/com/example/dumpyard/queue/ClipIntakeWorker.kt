@@ -22,7 +22,9 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.dumpyard.MainActivity
 import com.example.dumpyard.R
+import com.example.dumpyard.settings.AppDiagnostics
 import com.example.dumpyard.settings.AppPreferences
+import com.example.dumpyard.util.runCatchingCancellable
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.util.concurrent.TimeUnit
@@ -93,7 +95,8 @@ class ClipIntakeWorker(
     override suspend fun doWork(): Result {
         val clipId = inputData.getString(KEY_CLIP_ID) ?: return Result.failure()
         ensureNotificationChannels(applicationContext)
-        runCatching { setForeground(createForegroundInfo("Processing saved clip…")) }
+        runCatchingCancellable { setForeground(createForegroundInfo("Processing saved clip…")) }
+            .onFailure { AppDiagnostics.logError("WorkerForeground", it) }
         val succeeded = intakeManager.processClip(clipId)
         if (succeeded && !intakeManager.hasActiveQueuedJobs()) {
             notifyBatchComplete(applicationContext)

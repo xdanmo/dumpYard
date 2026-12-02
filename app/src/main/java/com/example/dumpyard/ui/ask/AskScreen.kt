@@ -60,6 +60,7 @@ import com.example.dumpyard.data.ClipIntakeStatus
 import com.example.dumpyard.library.SavedClip
 import com.example.dumpyard.library.answerFromLibrary
 import com.example.dumpyard.search.AskAnswerResult
+import com.example.dumpyard.settings.AppDiagnostics
 import com.example.dumpyard.ui.common.AdaptiveContentBox
 import com.example.dumpyard.ui.common.AppIcon
 import com.example.dumpyard.ui.common.AppIconKind
@@ -77,6 +78,7 @@ import com.example.dumpyard.ui.theme.TextMuted
 import com.example.dumpyard.ui.theme.TextPrimary
 import com.example.dumpyard.ui.theme.TextSecondary
 import com.example.dumpyard.ui.theme.ThumbSlate
+import com.example.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.launch
 
 private data class AskTurn(
@@ -153,7 +155,9 @@ fun AskScreen(
         val history = turns.takeLast(3).joinToString("\n") { "Q: ${it.prompt}\nA: ${it.answer}" }
         isThinking = true
         scope.launch {
-            val res = runCatching { onAskQuestion(clean, history, contextClip) }.getOrNull()
+            val res = runCatchingCancellable { onAskQuestion(clean, history, contextClip) }
+                .onFailure { AppDiagnostics.logError("Ask", it) }
+                .getOrNull()
             isThinking = false
             if (res != null) {
                 turns.add(

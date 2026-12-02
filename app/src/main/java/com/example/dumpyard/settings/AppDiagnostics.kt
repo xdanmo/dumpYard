@@ -23,6 +23,11 @@ object AppDiagnostics {
         lines.addLast("$ts [$tag] $safeMsg")
     }
 
+    fun logError(tag: String, t: Throwable, secret: String? = null) {
+        val kind = t::class.simpleName ?: "Throwable"
+        log(tag, "$kind: ${t.message.orEmpty()}", secret = secret)
+    }
+
     @Synchronized
     fun snapshot(): List<String> = lines.toList()
 

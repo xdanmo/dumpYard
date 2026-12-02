@@ -5,6 +5,7 @@ import com.example.dumpyard.data.ClipIntakeStatus
 import com.example.dumpyard.data.ClipRepository
 import com.example.dumpyard.queue.ClipIntakeManager
 import com.example.dumpyard.settings.AppDiagnostics
+import com.example.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -70,10 +71,10 @@ class BackupManager(
             }
         }
         val (imported, skipped) = repository.importEntities(entities)
-        runCatching {
+        runCatchingCancellable {
             intakeManager?.resumePendingJobs()
             intakeManager?.backfillMissingEmbeddings(limit = 50)
-        }
+        }.onFailure { AppDiagnostics.logError("BackupPostImport", it) }
         AppDiagnostics.log("Backup", "Imported $imported clips ($skipped duplicates skipped)")
         BackupImportResult(importedCount = imported, skippedCount = skipped)
     }

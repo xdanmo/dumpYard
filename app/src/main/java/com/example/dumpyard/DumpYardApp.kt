@@ -7,6 +7,8 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.example.dumpyard.di.appModule
 import com.example.dumpyard.queue.ClipIntakeManager
+import com.example.dumpyard.settings.AppDiagnostics
+import com.example.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,13 +29,13 @@ class DumpYardApp : Application() {
         // Non-blocking Direct Share shortcut, temp cleanup, stuck-job recovery & yt-dlp checks.
         appScope.launch {
             publishShareShortcut()
-            runCatching {
+            runCatchingCancellable {
                 val intakeManager: ClipIntakeManager = get()
                 intakeManager.clearTempMediaCache()
                 intakeManager.resumePendingJobs()
                 intakeManager.refreshDownloaderVersion()
                 intakeManager.checkWeeklyUpdateIfDue()
-            }
+            }.onFailure { AppDiagnostics.logError("Startup", it) }
         }
     }
 
@@ -50,6 +52,6 @@ class DumpYardApp : Application() {
                 )
                 .build()
             ShortcutManagerCompat.pushDynamicShortcut(this, shortcut)
-        }
+        }.onFailure { AppDiagnostics.logError("Shortcuts", it) }
     }
 }

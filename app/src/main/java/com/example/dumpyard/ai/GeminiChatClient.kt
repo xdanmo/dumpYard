@@ -1,6 +1,7 @@
 package com.example.dumpyard.ai
 
 import com.example.dumpyard.library.SavedClip
+import com.example.dumpyard.settings.AppDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,7 +61,8 @@ class GeminiChatClient internal constructor(
             parseChatReply(resp.body, retrievedClips.map { it.id }.toSet())
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            AppDiagnostics.logError("Chat", t, key)
             null
         }
     }

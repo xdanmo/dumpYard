@@ -3,7 +3,9 @@ package com.example.dumpyard.data
 import com.example.dumpyard.ai.GeminiVideoAnalysis
 import com.example.dumpyard.library.PREVIEW_LIBRARY_CLIPS
 import com.example.dumpyard.library.SavedClip
+import com.example.dumpyard.settings.AppDiagnostics
 import com.example.dumpyard.settings.AppPreferences
+import com.example.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -102,7 +104,9 @@ class ClipRepository(
             .filter { it.length >= 2 }
         if (tokens.isEmpty()) return emptyList()
         val ftsQuery = tokens.joinToString(" ") { "${it}*" }
-        return runCatching { dao.searchFtsIds(ftsQuery) }.getOrDefault(emptyList())
+        return runCatchingCancellable { dao.searchFtsIds(ftsQuery) }
+            .onFailure { AppDiagnostics.logError("SearchFts", it) }
+            .getOrDefault(emptyList())
     }
 
     suspend fun findPendingRecoveryIds(includeQuota: Boolean = false): List<String> {

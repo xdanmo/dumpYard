@@ -3,6 +3,8 @@ package com.example.dumpyard.downloader
 import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import com.example.dumpyard.settings.AppDiagnostics
+import com.example.dumpyard.util.runCatchingCancellable
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDL.UpdateChannel
@@ -42,16 +44,16 @@ class YtDlpDownloader(
         }
     }
 
-    override suspend fun currentVersion(): String? = runCatching {
+    override suspend fun currentVersion(): String? = runCatchingCancellable {
         ensureInitialized()
         withContext(Dispatchers.IO) {
             YoutubeDL.getInstance().version(context.applicationContext)
                 ?: YoutubeDL.getInstance().versionName(context.applicationContext)
         }
-    }.getOrNull()
+    }.onFailure { AppDiagnostics.logError("Downloader", it) }.getOrNull()
 
     override suspend fun updateBinary(): DownloaderUpdateResult = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             ensureInitialized()
             val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, UpdateChannel._STABLE)
             val ver = YoutubeDL.getInstance().version(context.applicationContext)
@@ -61,6 +63,7 @@ class YtDlpDownloader(
                 UpdateStatus.ALREADY_UP_TO_DATE, null -> DownloaderUpdateResult.AlreadyUpToDate(ver)
             }
         }.getOrElse { err ->
+            AppDiagnostics.logError("DownloaderUpdate", err)
             DownloaderUpdateResult.Failed(
                 err.message?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(120)
                     ?: "Could not update downloader. Check internet and retry.",

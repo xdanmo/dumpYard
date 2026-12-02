@@ -13,6 +13,7 @@ import com.example.dumpyard.settings.AppDiagnostics
 import com.example.dumpyard.settings.AppPreferences
 import com.example.dumpyard.ui.common.KeyTestStatus
 import com.example.dumpyard.ui.common.toStatus
+import com.example.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -136,7 +137,7 @@ class SettingsViewModel(
         if (_uiState.value.isBackupBusy) return
         viewModelScope.launch {
             _uiState.update { it.copy(isBackupBusy = true, backupMessage = null, backupIsError = false) }
-            runCatching {
+            runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     val out = openStream() ?: error("Could not open backup destination.")
                     out.use { manager.exportToZip(it) }
@@ -151,6 +152,7 @@ class SettingsViewModel(
                     )
                 }
             }.onFailure { err ->
+                AppDiagnostics.logError("BackupExport", err)
                 _uiState.update {
                     it.copy(
                         isBackupBusy = false,
@@ -167,7 +169,7 @@ class SettingsViewModel(
         if (_uiState.value.isBackupBusy) return
         viewModelScope.launch {
             _uiState.update { it.copy(isBackupBusy = true, backupMessage = null, backupIsError = false) }
-            runCatching {
+            runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     val stream = openStream() ?: error("Could not open selected backup file.")
                     stream.use { manager.importFromZip(it) }
@@ -183,6 +185,7 @@ class SettingsViewModel(
                     )
                 }
             }.onFailure { err ->
+                AppDiagnostics.logError("BackupImport", err)
                 _uiState.update {
                     it.copy(
                         isBackupBusy = false,

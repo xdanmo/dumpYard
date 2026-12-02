@@ -2,8 +2,10 @@ package com.example.dumpyard.ai
 
 import com.example.dumpyard.data.DownloadErrorKind
 import com.example.dumpyard.settings.AppDiagnostics
+import com.example.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -203,13 +205,15 @@ class GeminiVideoAnalyzer internal constructor(
             mapNetworkException(e, key)
         } finally {
             uploadedFileName?.let { name ->
-                runCatching {
-                    transport.request(
-                        url = "https://generativelanguage.googleapis.com/v1beta/$name",
-                        method = "DELETE",
-                        body = null,
-                        headers = mapOf("x-goog-api-key" to key),
-                    )
+                withContext(NonCancellable) {
+                    runCatchingCancellable {
+                        transport.request(
+                            url = "https://generativelanguage.googleapis.com/v1beta/$name",
+                            method = "DELETE",
+                            body = null,
+                            headers = mapOf("x-goog-api-key" to key),
+                        )
+                    }.onFailure { AppDiagnostics.logError("FilesCleanup", it, key) }
                 }
             }
         }
