@@ -7,11 +7,13 @@ import io.github.xdanmo.dumpyard.ai.KeyTestResult
 import io.github.xdanmo.dumpyard.settings.AppPreferences
 import io.github.xdanmo.dumpyard.ui.common.KeyTestStatus
 import io.github.xdanmo.dumpyard.ui.common.toStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SetupUiState(
     val keyInput: String = "",
@@ -80,7 +82,10 @@ class SetupViewModel(
         if (state.isTesting) return
         val candidate = state.keyInput.trim()
         if (state.verifiedKey == candidate && candidate.isNotEmpty()) {
-            persistAndClear(candidate, onSuccess)
+            viewModelScope.launch {
+                _uiState.update { it.copy(isTesting = true) }
+                persistAndClear(candidate, onSuccess)
+            }
             return
         }
 
@@ -101,8 +106,10 @@ class SetupViewModel(
         }
     }
 
-    private fun persistAndClear(validKey: String, onSuccess: () -> Unit) {
-        preferences.saveApiKey(validKey)
+    private suspend fun persistAndClear(validKey: String, onSuccess: () -> Unit) {
+        withContext(Dispatchers.IO) {
+            preferences.saveApiKey(validKey)
+        }
         // Clear plaintext input from Compose state immediately once stored in Keystore vault.
         _uiState.value = SetupUiState()
         onSuccess()

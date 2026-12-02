@@ -60,6 +60,7 @@ class SettingsViewModel(
     val savedModelName: StateFlow<String> = preferences.modelName
     val wifiOnlyDownloads: StateFlow<Boolean> = preferences.wifiOnlyDownloads
     val batterySaverAware: StateFlow<Boolean> = preferences.batterySaverAware
+    val autoUpdateDownloader: StateFlow<Boolean> = preferences.autoUpdateDownloader
     val ytdlpVersion: StateFlow<String?> = preferences.ytdlpVersion
     val lastYtdlpUpdateCheckMs: StateFlow<Long> = preferences.lastYtdlpUpdateCheckMs
     val hasCookies: StateFlow<Boolean> = preferences.hasCookies
@@ -85,6 +86,10 @@ class SettingsViewModel(
 
     fun setBatterySaverAware(enabled: Boolean) {
         preferences.setBatterySaverAware(enabled)
+    }
+
+    fun setAutoUpdateDownloader(enabled: Boolean) {
+        preferences.setAutoUpdateDownloader(enabled)
     }
 
     fun refreshTags() {
@@ -321,13 +326,27 @@ class SettingsViewModel(
             }
             return
         }
-        preferences.saveCookies(trimmed)
-        _uiState.update {
-            it.copy(
-                cookiesInput = "",
-                cookiesNotice = "Cookies encrypted in Android Keystore.",
-                cookiesIsError = false,
-            )
+        viewModelScope.launch {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    preferences.saveCookies(trimmed)
+                }
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        cookiesInput = "",
+                        cookiesNotice = "Instagram cookies encrypted in Android Keystore.",
+                        cookiesIsError = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        cookiesNotice = err.message ?: "Invalid Netscape cookies.txt format.",
+                        cookiesIsError = true,
+                    )
+                }
+            }
         }
     }
 
@@ -393,9 +412,9 @@ class SettingsViewModel(
 
     fun testSavedKey() {
         if (_uiState.value.isTestingSavedKey) return
-        val key = preferences.readKeyForRequest().orEmpty()
         viewModelScope.launch {
             _uiState.update { it.copy(isTestingSavedKey = true, savedKeyStatus = null) }
+            val key = withContext(Dispatchers.IO) { preferences.readKeyForRequest().orEmpty() }
             val result = keyTester.testKey(key, preferences.modelName.value)
             _uiState.update {
                 it.copy(

@@ -93,6 +93,7 @@ fun SettingsScreen(
     val savedModel by viewModel.savedModelName.collectAsState()
     val wifiOnly by viewModel.wifiOnlyDownloads.collectAsState()
     val batterySaverAware by viewModel.batterySaverAware.collectAsState()
+    val autoUpdateDownloader by viewModel.autoUpdateDownloader.collectAsState()
     val ytdlpVersion by viewModel.ytdlpVersion.collectAsState()
     val lastUpdateCheckMs by viewModel.lastYtdlpUpdateCheckMs.collectAsState()
     val hasCookies by viewModel.hasCookies.collectAsState()
@@ -461,6 +462,18 @@ fun SettingsScreen(
                         },
                     )
                     GroupedRow(
+                        label = "Auto-update downloader (weekly)",
+                        supportingText = "Downloads and runs updated downloader code from yt-dlp releases (stable channel).",
+                        showDivider = true,
+                        onClick = { viewModel.setAutoUpdateDownloader(!autoUpdateDownloader) },
+                        trailing = {
+                            PlatformToggle(
+                                checked = autoUpdateDownloader,
+                                onCheckedChange = viewModel::setAutoUpdateDownloader,
+                            )
+                        },
+                    )
+                    GroupedRow(
                         label = "Cookies (advanced fallback)",
                         supportingText = if (hasCookies) "Encrypted cookies saved for fallback retries" else "Off by default — public Reels work anonymously",
                         showDivider = true,
@@ -789,24 +802,30 @@ fun SettingsScreen(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Shared videos are analyzed by Google Gemini with your own key. Free-tier data handling can differ from paid. Public content, personal use only.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
-                Row(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clickable { uriHandler.openUri("https://ai.google.dev/gemini-api/terms") },
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Gemini API terms · v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
+                SectionLabel("Privacy")
+                GroupedCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "• YouTube links are sent to Google's Gemini API, which fetches the video.\n" +
+                                "• Instagram videos are downloaded temporarily on-device, uploaded to the Gemini Files API, and deleted immediately after.\n" +
+                                "• Saved titles, summaries, and tags are sent to Gemini when you use Ask AI; clip text is sent for embeddings.\n" +
+                                "• Nothing is sent to anyone else. Your library is included in Android's encrypted device backup; your API key and cookies are not.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    GroupedRow(
+                        label = "Google Gemini API Terms",
+                        supportingText = "Review how Google handles data under free vs paid API use · v${BuildConfig.VERSION_NAME}",
+                        showDivider = true,
+                        onClick = { uriHandler.openUri("https://ai.google.dev/gemini-api/terms") },
+                        trailing = {
+                            AppIcon(kind = AppIconKind.ExternalLink, tint = TextMuted, size = 16.dp)
+                        },
                     )
-                    AppIcon(kind = AppIconKind.ExternalLink, tint = TextMuted, size = 14.dp)
                 }
             }
             }

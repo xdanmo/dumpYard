@@ -322,10 +322,24 @@ fun SetupScreen(
             )
 
             Text(
-                text = "Shared videos are analyzed by Google Gemini using your own key (free-tier data handling differs from paid). Your library is included in Android's encrypted device backup; your API key and cookies are not.",
+                text = "YouTube links are sent to Google Gemini to inspect; Instagram clips are downloaded temporarily on-device, uploaded to Gemini Files API, and deleted. Saved text/tags go to Gemini for search embeddings and Ask AI — nothing goes anywhere else. Auto-updates download updated downloader code from yt-dlp releases. Your library is included in Android's encrypted device backup; your API key and cookies are not.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextMuted,
             )
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 44.dp)
+                    .clickable { uriHandler.openUri("https://ai.google.dev/gemini-api/terms") },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Google Gemini API Terms",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary,
+                )
+                AppIcon(kind = AppIconKind.ExternalLink, tint = TextMuted, size = 14.dp)
+            }
             Spacer(modifier = Modifier.height(8.dp))
         }
     }

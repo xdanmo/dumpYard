@@ -164,6 +164,7 @@ class ClipIntakeWorker(
             onNotifyComplete: () -> Unit,
             onNotifyAttention: (Int) -> Unit,
         ): Result = try {
+            intakeManager.clearTempMediaCache()
             withTimeout(JOB_TIMEOUT_MS) {
                 when (val outcome = intakeManager.processClip(clipId, onUpdateStage)) {
                     ProcessOutcome.Done -> {

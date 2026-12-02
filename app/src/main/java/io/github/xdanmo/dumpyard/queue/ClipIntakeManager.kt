@@ -395,7 +395,7 @@ class ClipIntakeManager(
     }
 
     suspend fun checkWeeklyUpdateIfDue(): DownloaderUpdateResult? {
-        if (!networkStatus.isOnline() || !isWeeklyCheckDue()) return null
+        if (!preferences.autoUpdateDownloader.value || !networkStatus.isOnline() || !isWeeklyCheckDue()) return null
         return updateDownloader()
     }
 
@@ -403,13 +403,17 @@ class ClipIntakeManager(
         if (!networkStatus.isOnline()) {
             return@withLock DownloaderUpdateResult.Failed("Offline — connect to internet to update yt-dlp.")
         }
+        val beforeVersion = downloader.currentVersion()
         val result = downloader.updateBinary()
         val now = clockMs()
         when (result) {
             is DownloaderUpdateResult.Updated -> {
                 preferences.consecutiveDownloadFailures = 0
                 preferences.recordDownloaderStatus(result.version, now)
-                AppDiagnostics.log("Downloader", "Updated yt-dlp to ${result.version}")
+                AppDiagnostics.log(
+                    "Downloader",
+                    "Updated yt-dlp from ${beforeVersion ?: "unknown"} to ${result.version ?: "latest"}",
+                )
             }
             is DownloaderUpdateResult.AlreadyUpToDate -> {
                 preferences.consecutiveDownloadFailures = 0
@@ -428,10 +432,11 @@ class ClipIntakeManager(
         } catch (ce: CancellationException) {
             throw ce
         } catch (firstErr: Throwable) {
+            val autoUpdateAllowed = preferences.autoUpdateDownloader.value
             val lastCheck = preferences.lastYtdlpUpdateCheckMs.value
-            val weeklyStale = lastCheck > 0L && (clockMs() - lastCheck) >= AppPreferences.WEEKLY_UPDATE_INTERVAL_MS
+            val weeklyStale = autoUpdateAllowed && lastCheck > 0L && (clockMs() - lastCheck) >= AppPreferences.WEEKLY_UPDATE_INTERVAL_MS
             val canAttemptUpdate = lastAutoUpdateAttemptMs < 0L || (clockMs() - lastAutoUpdateAttemptMs) >= 3_600_000L
-            val hitFailureThreshold = (preferences.consecutiveDownloadFailures + 1) % AppPreferences.AUTO_UPDATE_FAILURE_THRESHOLD == 0
+            val hitFailureThreshold = autoUpdateAllowed && (preferences.consecutiveDownloadFailures + 1) % AppPreferences.AUTO_UPDATE_FAILURE_THRESHOLD == 0
             val shouldTryAutoUpdate = networkStatus.isOnline() && canAttemptUpdate && (hitFailureThreshold || weeklyStale)
             if (shouldTryAutoUpdate) {
                 lastAutoUpdateAttemptMs = clockMs()

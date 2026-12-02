@@ -16,7 +16,7 @@ Local-first Android app for saving public Instagram Reels, YouTube Shorts, and Y
 
 ## Features
 
-- **Resilient Queue:** Sequential WorkManager foreground service (`dataSync`), startup recovery of interrupted jobs, 429/503 exponential backoff + scheduled quota retries, Wi-Fi-only toggle, and low-battery pause toggle.
+- **Resilient Queue:** Sequential WorkManager foreground service (`dataSync`), startup recovery of interrupted jobs, 429/503 exponential backoff + scheduled quota retries, Wi-Fi-only toggle, low-battery pause toggle, and an opt-in/opt-out weekly `yt-dlp` auto-update toggle (default ON; downloads updated extractor releases without upstream updater signature verification — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 - **Hybrid Search & Ask AI (RAG):** Live inline keyword + Room FTS4 + Gemini cosine-similarity rank fusion (`gemini-embedding-001`), plus cited natural-language chat over your top retrieved clips (with offline keyword fallback).
 - **Library Management:** Tag chip filtering on Home, tag rename/merge/delete tools in Settings, clip editing, single-tap re-analyze, and delete with Undo.
 - **Portable Backup & Privacy:** Full library `.zip` export/import (clips, summaries, tags, mentioned items, and search vectors; API key and cookies excluded), scrubbed diagnostics report viewer, and zero third-party analytics. Your library is included in Android's encrypted device backup; your API key and cookies are not.

@@ -1,6 +1,7 @@
 package io.github.xdanmo.dumpyard.settings
 
 import android.content.Context
+import androidx.annotation.WorkerThread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +30,9 @@ class AppPreferences(
     private val _batterySaverAware = MutableStateFlow(prefs.getBoolean(KEY_BATTERY_SAVER_AWARE, false))
     val batterySaverAware: StateFlow<Boolean> = _batterySaverAware.asStateFlow()
 
+    private val _autoUpdateDownloader = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE_DOWNLOADER, true))
+    val autoUpdateDownloader: StateFlow<Boolean> = _autoUpdateDownloader.asStateFlow()
+
     private val _hasCookies = MutableStateFlow(keyVault.hasCookies())
     val hasCookies: StateFlow<Boolean> = _hasCookies.asStateFlow()
 
@@ -53,6 +57,7 @@ class AppPreferences(
         _lastYtdlpUpdateCheckMs.value = checkedAtMs
     }
 
+    @WorkerThread
     fun saveCookies(rawCookies: String) {
         keyVault.saveCookies(rawCookies)
         _hasCookies.value = true
@@ -63,6 +68,7 @@ class AppPreferences(
         _hasCookies.value = false
     }
 
+    @WorkerThread
     fun readCookiesForRequest(): String? {
         val secret = keyVault.readCookiesForRequest()
         if (secret == null && _hasCookies.value) {
@@ -81,6 +87,12 @@ class AppPreferences(
         _batterySaverAware.value = enabled
     }
 
+    fun setAutoUpdateDownloader(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_UPDATE_DOWNLOADER, enabled).apply()
+        _autoUpdateDownloader.value = enabled
+    }
+
+    @WorkerThread
     fun saveApiKey(rawKey: String) {
         keyVault.saveKey(rawKey)
         _hasKey.value = true
@@ -93,6 +105,7 @@ class AppPreferences(
         _maskedKeyTail.value = null
     }
 
+    @WorkerThread
     fun readKeyForRequest(): String? {
         val secret = keyVault.readKeyForRequest()
         if (secret == null && (_hasKey.value || _maskedKeyTail.value != null)) {
@@ -114,6 +127,7 @@ class AppPreferences(
         const val KEY_MODEL_NAME = "gemini_model_name"
         const val KEY_WIFI_ONLY = "wifi_only_downloads"
         const val KEY_BATTERY_SAVER_AWARE = "battery_saver_aware"
+        const val KEY_AUTO_UPDATE_DOWNLOADER = "auto_update_downloader"
         private const val KEY_YTDLP_VERSION = "ytdlp_version"
         private const val KEY_YTDLP_LAST_CHECK_MS = "ytdlp_last_check_ms"
         private const val KEY_CONSECUTIVE_FAILURES = "consecutive_dl_failures"

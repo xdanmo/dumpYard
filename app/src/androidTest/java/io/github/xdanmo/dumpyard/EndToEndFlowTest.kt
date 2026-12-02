@@ -429,6 +429,11 @@ class EndToEndFlowTest {
         rule.onNodeWithText("Save cookies").performScrollTo()
         rule.onNodeWithText("Save cookies").assertIsDisplayed()
 
+        rule.onNodeWithText("Auto-update downloader (weekly)").performScrollTo()
+        rule.onNodeWithText("Auto-update downloader (weekly)").assertIsDisplayed()
+        rule.onNodeWithText("Google Gemini API Terms").performScrollTo()
+        rule.onNodeWithText("Google Gemini API Terms").assertIsDisplayed()
+
         // Open Replace key and back safely
         rule.onNodeWithText("API key").performScrollTo()
         rule.onNodeWithText("API key").performClick()

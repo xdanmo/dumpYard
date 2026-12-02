@@ -11,6 +11,7 @@ import com.yausername.youtubedl_android.YoutubeDL.UpdateChannel
 import com.yausername.youtubedl_android.YoutubeDL.UpdateStatus
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -124,7 +125,7 @@ class YtDlpDownloader(
         }
     }.getOrDefault(true)
 
-    private inline fun <T> withCookiesFile(cookiesContent: String?, block: (File?) -> T): T {
+    internal suspend inline fun <T> withCookiesFile(cookiesContent: String?, crossinline block: suspend (File?) -> T): T {
         val clean = cookiesContent?.trim()?.takeIf { it.isNotEmpty() } ?: return block(null)
         val tempDir = File(context.cacheDir, "cookies_tmp").apply { mkdirs() }
         val tempFile = File.createTempFile("ck_", ".txt", tempDir).apply {
@@ -137,7 +138,9 @@ class YtDlpDownloader(
         return try {
             block(tempFile)
         } finally {
-            tempFile.delete()
+            withContext(NonCancellable) {
+                runCatching { tempFile.delete() }
+            }
         }
     }
 

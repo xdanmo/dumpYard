@@ -301,7 +301,7 @@ class Phase2IntakePipelineTest {
 
     @Test
     fun clearingCookiesRemovesEncryptedVaultEntry() {
-        preferences.saveCookies("session_cookie=abc123")
+        preferences.saveCookies("# Netscape\n.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tabc123")
         assertTrue(preferences.hasCookies.value)
         assertNotNull(preferences.readCookiesForRequest())
 
@@ -404,7 +404,7 @@ class Phase2IntakePipelineTest {
         assertTrue("productivity" in edited.tags)
 
         preferences.saveApiKey("AIzaSySecretBackupTestKey")
-        preferences.saveCookies("sessionid=SecretCookieVal")
+        preferences.saveCookies(".instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tSecretCookieVal")
         val baos = ByteArrayOutputStream()
         val exported = backupManager.exportToZip(baos)
         assertEquals(2, exported.clipCount)
