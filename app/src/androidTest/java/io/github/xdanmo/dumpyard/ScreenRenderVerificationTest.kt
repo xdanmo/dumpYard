@@ -162,8 +162,8 @@ class ScreenRenderVerificationTest {
             }
         }
         rule.onNodeWithText("Describe any reel, tool, or takeaway").assertExists()
-        rule.onNodeWithText("App that removes photo backgrounds?").performClick()
-        rule.onNodeWithText("Free background remover for photos").assertExists()
+        rule.onNodeWithText("Free background remover for photos").performClick()
+        rule.onNodeWithText("Removes a photo background in one click, with web tools for batch product edits.").assertExists()
         rule.onNodeWithText("Show the link").assertExists()
         saveScreen("03_ask_ai")
     }

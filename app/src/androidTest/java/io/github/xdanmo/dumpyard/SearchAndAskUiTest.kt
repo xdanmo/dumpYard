@@ -14,7 +14,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.xdanmo.dumpyard.ai.ChatClientResult
 import io.github.xdanmo.dumpyard.ai.ChatFailureReason
+import io.github.xdanmo.dumpyard.ai.ChatHistoryMessage
 import io.github.xdanmo.dumpyard.ai.LibraryChatClient
+import io.github.xdanmo.dumpyard.ai.RagChatReply
 import io.github.xdanmo.dumpyard.ai.TextEmbedder
 import io.github.xdanmo.dumpyard.ai.VideoAnalysisResult
 import io.github.xdanmo.dumpyard.ai.VideoAnalyzer
@@ -27,6 +29,7 @@ import io.github.xdanmo.dumpyard.data.toBlob
 import io.github.xdanmo.dumpyard.downloader.DownloaderUpdateResult
 import io.github.xdanmo.dumpyard.downloader.MediaDownloader
 import io.github.xdanmo.dumpyard.downloader.TempVideoDownload
+import io.github.xdanmo.dumpyard.library.AskSessionController
 import io.github.xdanmo.dumpyard.library.ClipKind
 import io.github.xdanmo.dumpyard.library.LibraryViewModel
 import io.github.xdanmo.dumpyard.library.SavedClip
@@ -224,6 +227,7 @@ class SearchAndAskUiTest {
                     initialPrompt = "coffee",
                     onBack = {},
                     onAskQuestion = { _, _, _, _ ->
+                        delay(400)
                         AskAnswerResult(
                             answer = "Delay caffeine 90m",
                             citedClips = listOf(clip),
@@ -236,8 +240,127 @@ class SearchAndAskUiTest {
             }
         }
         rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Searching your dumpyard…").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Searching your dumpyard…").assertIsDisplayed()
+        rule.onNodeWithText("Searching your saved clips…").assertDoesNotExist()
+        rule.waitUntil(3000) {
             rule.onAllNodesWithText("Answered from your library only — Gemini quota reached").fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithText("Answered from your library only — Gemini quota reached").assertIsDisplayed()
+    }
+
+    @Test
+    fun askQuestionHandlesFallbacksAndRetainsMultiClipContext(): Unit = runBlocking {
+        val clips = (1..5).map { idx ->
+            SavedClip(
+                id = "c$idx",
+                title = "Topic clip $idx",
+                snippet = "General coding guide $idx",
+                kind = ClipKind.Short,
+                timeLabel = "today",
+                sourceUrl = "https://www.youtube.com/shorts/clip000000$idx",
+            )
+        }
+        var online = false
+        val toggleNet = object : NetworkStatusProvider {
+            override fun isOnline(): Boolean = online
+            override fun isUnmetered(): Boolean = true
+        }
+        var seenRetrievedIds: List<String> = emptyList()
+        val chatClient = LibraryChatClient { _, retrieved, _, _, _, _ ->
+            seenRetrievedIds = retrieved.map { it.id }
+            ChatClientResult.Success(RagChatReply("Combined answer", citedClipIds = listOf(retrieved.first().id), followUpSuggestions = emptyList()))
+        }
+        val engine = LibrarySearchEngine(repository, TextEmbedder { _, _, _ -> null }, chatClient, preferences, toggleNet)
+
+        // Blank question
+        val emptyRes = engine.askQuestion(clips, "   ")
+        assertEquals("Ask a question about anything you saved.", emptyRes.answer)
+
+        // Offline fallback
+        val offlineRes = engine.askQuestion(clips, "coding")
+        assertEquals(ChatFailureReason.NETWORK, offlineRes.fallbackReason)
+
+        // Missing API key fallback
+        online = true
+        preferences.clearApiKey()
+        val noKeyRes = engine.askQuestion(clips, "coding")
+        assertEquals(ChatFailureReason.AUTH, noKeyRes.fallbackReason)
+
+        // Zero hits skips Gemini and uses local fallback
+        preferences.saveApiKey("AIzaSySearchTest123456")
+        val noMatchRes = engine.askQuestion(clips, "unrelatedxyz")
+        assertEquals(null, noMatchRes.fallbackReason)
+        assertTrue(noMatchRes.answer.contains("No saved clip matched"))
+
+        // Multi-clip contextClips retained even when fresh search returns maxRagClips
+        val ctx1 = SavedClip("ctx1", title = "First cited", snippet = "Alpha", kind = ClipKind.Short, timeLabel = "today")
+        val ctx2 = SavedClip("ctx2", title = "Second cited", snippet = "Beta", kind = ClipKind.Short, timeLabel = "today")
+        val okRes = engine.askQuestion(clips + ctx1 + ctx2, "coding", contextClips = listOf(ctx1, ctx2))
+        assertTrue(okRes.usedGemini)
+        assertTrue(seenRetrievedIds.containsAll(listOf("ctx1", "ctx2")))
+        assertEquals(5, seenRetrievedIds.size)
+    }
+
+    @Test
+    fun askScreenStreamsMultiTurnHistorySurvivesRecompositionAndHidesEmptyStarters() {
+        val clip1 = SavedClip("c1", title = "Raycast", snippet = "Clipboard launcher", kind = ClipKind.Short, timeLabel = "today")
+        val clip2 = SavedClip("c2", title = "Obsidian", snippet = "Markdown notes", kind = ClipKind.Short, timeLabel = "today")
+
+        val capturedHistories = mutableListOf<List<ChatHistoryMessage>>()
+        val capturedContexts = mutableListOf<List<String>>()
+        val controller = AskSessionController(indexScope) { _, question, history, contextClips, onDelta ->
+            capturedHistories += history
+            capturedContexts += contextClips.map { it.id }
+            onDelta("Partial: $question")
+            delay(150)
+            AskAnswerResult(
+                answer = "Done: $question",
+                citedClips = if (history.isEmpty()) listOf(clip1, clip2) else listOf(clip2),
+                suggestions = emptyList(),
+                usedGemini = true,
+            )
+        }
+        val showEmpty = androidx.compose.runtime.mutableStateOf(true)
+        val recomposeToggle = androidx.compose.runtime.mutableStateOf(false)
+        rule.setContent {
+            DumpYardTheme {
+                if (showEmpty.value) {
+                    AskScreen(clips = emptyList(), initialPrompt = null, onBack = {})
+                } else {
+                    recomposeToggle.value
+                    AskScreen(
+                        clips = listOf(clip1, clip2),
+                        initialPrompt = "launcher",
+                        onBack = {},
+                        askController = controller,
+                    )
+                }
+            }
+        }
+        rule.onNodeWithText("Try asking").assertDoesNotExist()
+        rule.onNodeWithText("Save a Reel or Short first, then ask about it here.").assertIsDisplayed()
+
+        showEmpty.value = false
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Done: launcher").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Obsidian").assertIsDisplayed()
+
+        // Recomposition must not re-fire initialPrompt
+        recomposeToggle.value = true
+        rule.waitForIdle()
+        assertEquals(1, capturedHistories.size)
+
+        // Second turn receives history + both prior cited clips
+        rule.onNodeWithContentDescription("Question input").performTextInput("compare second")
+        rule.onNodeWithContentDescription("Send question").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Done: compare second").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(2, capturedHistories.size)
+        assertEquals(listOf(ChatHistoryMessage("launcher", "Done: launcher")), capturedHistories[1])
+        assertEquals(listOf("c1", "c2"), capturedContexts[1])
     }
 }

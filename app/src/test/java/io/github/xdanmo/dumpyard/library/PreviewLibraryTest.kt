@@ -1,7 +1,15 @@
 package io.github.xdanmo.dumpyard.library
 
+import io.github.xdanmo.dumpyard.ai.ChatHistoryMessage
 import io.github.xdanmo.dumpyard.intake.ClipPlatform
 import io.github.xdanmo.dumpyard.intake.extractShareUrl
+import io.github.xdanmo.dumpyard.search.AskAnswerResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -86,18 +94,67 @@ class PreviewLibraryTest {
     }
 
     @Test
-    fun `answerFromLibrary resolves initial matches and video link follow-up`() {
-        val (reply, source) = answerFromLibrary(TEST_PREVIEW_CLIPS, "photo backgrounds")
+    fun `answerFromLibrary resolves initial matches, short terms, punctuation, and follow-ups`() {
+        val (reply, source) = answerFromLibrary(TEST_PREVIEW_CLIPS, "photo backgrounds?")
         assertEquals("bg-remover", source?.id)
         assertTrue(reply.contains("background", ignoreCase = true))
 
-        val (linkReply, linkSource) = answerFromLibrary(TEST_PREVIEW_CLIPS, "Show the link", contextClip = source)
+        val (linkReply, linkSource) = answerFromLibrary(TEST_PREVIEW_CLIPS, "Show the link", contextClips = listOfNotNull(source))
         assertNotNull(linkSource)
         assertEquals("bg-remover", linkSource?.id)
         assertEquals("https://www.instagram.com/reel/SampleBgCut1/", linkReply)
 
+        val (followReply, followSource) = answerFromLibrary(TEST_PREVIEW_CLIPS, "what is in that?", contextClips = listOfNotNull(source))
+        assertEquals("bg-remover", followSource?.id)
+        assertTrue(followReply.contains("remove.bg", ignoreCase = true))
+
+        val shortTermClips = listOf(
+            SavedClip("tango-1", title = "Tango podcast", snippet = "Dance rhythm", kind = ClipKind.Short, timeLabel = "today"),
+            SavedClip("go-1", title = "Go concurrency patterns", snippet = "Channel select tips", kind = ClipKind.Short, timeLabel = "today"),
+        )
+        val (_, goSource) = answerFromLibrary(shortTermClips, "Go?")
+        assertEquals("go-1", goSource?.id)
+
+        val (_, tangoSource) = answerFromLibrary(listOf(shortTermClips.first()), "Go?")
+        assertNull(tangoSource)
+
         val (missingReply, missingSource) = answerFromLibrary(TEST_PREVIEW_CLIPS, "quantum physics")
         assertNull(missingSource)
         assertTrue(missingReply.contains("No saved clip matched"))
+    }
+
+    @Test
+    fun `AskSessionController keeps turns across repeated initial prompts and forwards multi-clip context`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val seenHistories = mutableListOf<List<ChatHistoryMessage>>()
+        val seenContextIds = mutableListOf<List<String>>()
+        val controller = AskSessionController(scope) { _, question, history, contextClips, onDelta ->
+            seenHistories += history
+            seenContextIds += contextClips.map { it.id }
+            onDelta("Streaming $question")
+            AskAnswerResult(
+                answer = "Answer: $question",
+                citedClips = if (history.isEmpty()) TEST_PREVIEW_CLIPS.filter { !it.isAnalyzing }.take(2) else emptyList(),
+                suggestions = emptyList(),
+                usedGemini = true,
+            )
+        }
+        val clips = TEST_PREVIEW_CLIPS.filter { !it.isAnalyzing }
+        controller.submitInitialIfNeeded("first prompt", clips)
+        delay(20)
+        // Simulates rotation re-running LaunchedEffect(initialPrompt)
+        controller.submitInitialIfNeeded("first prompt", clips)
+        delay(20)
+        assertEquals(1, controller.state.value.turns.size)
+
+        controller.submit("compare both", clips)
+        delay(20)
+        assertEquals(2, controller.state.value.turns.size)
+        assertEquals(listOf(ChatHistoryMessage("first prompt", "Answer: first prompt")), seenHistories[1])
+        assertEquals(clips.take(2).map { it.id }, seenContextIds[1])
+
+        controller.reset()
+        assertTrue(controller.state.value.turns.isEmpty())
+        scope.cancel()
     }
 }

@@ -78,38 +78,37 @@ fun searchClips(clips: List<SavedClip>, query: String): List<SearchMatch> =
 private val STOP_WORDS = setOf(
     "the", "and", "for", "that", "this", "with", "what", "was", "show",
     "from", "into", "about", "you", "your", "have", "are", "can", "how",
-    "why", "did", "link", "links", "which",
+    "why", "did", "link", "links", "which", "is", "in", "on", "to", "of",
+    "it", "those", "these",
 )
+
+private val FOLLOW_UP_TERMS = setOf(
+    "this", "that", "it", "those", "these", "link", "links", "url",
+    "more", "details", "summary", "tool", "tools", "app", "apps", "mention", "mentioned",
+)
+
+private val QUERY_SPLIT_REGEX = Regex("""[^\p{L}\p{N}_-]+""")
 
 /** Grounded local recall helper matching only saved title, description, mentioned items, tags, and video link. */
 fun answerFromLibrary(
     clips: List<SavedClip>,
     question: String,
-    contextClip: SavedClip? = null,
+    contextClips: List<SavedClip> = emptyList(),
 ): Pair<String, SavedClip?> {
-    val q = question.trim().lowercase()
-    val terms = q.split(Regex("""\W+""")).filter { it.length >= 3 && it !in STOP_WORDS }
+    val clean = question.trim()
     val searchable = clips.filterNot { it.isAnalyzing }
-    val matched = if (terms.isEmpty()) {
+    val tokens = clean.lowercase().split(QUERY_SPLIT_REGEX).filter { it.isNotEmpty() }
+    val contentQuery = tokens.filter { it !in STOP_WORDS }.joinToString(" ")
+    val matched = if (contentQuery.isEmpty()) {
         null
     } else {
-        searchable
-            .maxByOrNull { clip ->
-                val haystack = clipSearchText(clip)
-                terms.count { haystack.contains(it) }
-            }
-            ?.takeIf { clip ->
-                val haystack = clipSearchText(clip)
-                terms.any { haystack.contains(it) }
-            }
+        scoreAndFilterKeywordMatches(searchable, contentQuery).firstOrNull()?.match?.clip
     }
 
-    val isLinkFollowUp = q.contains("link")
-    val best = when {
-        matched != null -> matched
-        isLinkFollowUp && contextClip != null -> contextClip
-        else -> null
-    }
+    val isLinkFollowUp = tokens.any { it == "link" || it == "links" }
+    val isFollowUp = isLinkFollowUp || tokens.any { it in FOLLOW_UP_TERMS }
+    val fallbackContext = contextClips.firstOrNull { !it.isAnalyzing }
+    val best = matched ?: if (isFollowUp) fallbackContext else null
 
     return when {
         best == null -> "No saved clip matched \"$question\". Answers search only what is saved on this phone." to null
@@ -124,10 +123,3 @@ fun answerFromLibrary(
         }
     }
 }
-
-private fun clipSearchText(clip: SavedClip): String = buildString {
-    append(clip.title).append(' ')
-    append(clip.snippet.orEmpty()).append(' ')
-    append(clip.mentions.joinToString(" ")).append(' ')
-    append(clip.tags.joinToString(" "))
-}.lowercase()

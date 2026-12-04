@@ -5,8 +5,11 @@ import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -556,12 +559,18 @@ private fun buildJsonRepairPayload(rawText: String): String = JSONObject().apply
 }.toString()
 
 internal fun extractCandidateText(responseBody: String): String = runCatching {
-    JSONObject(responseBody).getJSONArray("candidates")
+    val parts = JSONObject(responseBody).getJSONArray("candidates")
         .getJSONObject(0)
         .getJSONObject("content")
         .getJSONArray("parts")
-        .getJSONObject(0)
-        .getString("text")
+    buildString {
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) continue
+            val text = part.optString("text", "")
+            if (text.isNotEmpty()) append(text)
+        }
+    }
         .trim()
         .removePrefix("```json")
         .removePrefix("```")
@@ -664,12 +673,16 @@ internal class HttpMediaTransport : GeminiMediaTransport {
             doOutput = true
             outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         }
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { conn.disconnect() }
+        }
         return try {
             val code = conn.responseCode
             if (code in 200..299) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                     var line = reader.readLine()
                     while (line != null) {
+                        currentCoroutineContext().ensureActive()
                         onLine(line)
                         line = reader.readLine()
                     }
@@ -679,7 +692,11 @@ internal class HttpMediaTransport : GeminiMediaTransport {
                 val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 TransportResponse(statusCode = code, body = errBody)
             }
+        } catch (io: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw io
         } finally {
+            cancelHandle?.dispose()
             conn.disconnect()
         }
     }

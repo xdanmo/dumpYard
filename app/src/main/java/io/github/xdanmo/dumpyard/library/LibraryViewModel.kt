@@ -2,6 +2,7 @@ package io.github.xdanmo.dumpyard.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.xdanmo.dumpyard.ai.ChatFailureReason
 import io.github.xdanmo.dumpyard.ai.ChatHistoryMessage
 import io.github.xdanmo.dumpyard.data.ClipEditDraft
 import io.github.xdanmo.dumpyard.data.ClipEntity
@@ -12,19 +13,120 @@ import io.github.xdanmo.dumpyard.search.AskAnswerResult
 import io.github.xdanmo.dumpyard.search.EmbeddingIndex
 import io.github.xdanmo.dumpyard.search.LibrarySearchEngine
 import io.github.xdanmo.dumpyard.search.SearchState
+import io.github.xdanmo.dumpyard.search.localAskAnswer
+import io.github.xdanmo.dumpyard.settings.AppDiagnostics
+import io.github.xdanmo.dumpyard.util.runCatchingCancellable
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+data class AskTurn(
+    val prompt: String,
+    val answer: String,
+    val citedClipIds: List<String>,
+    val suggestions: List<String> = emptyList(),
+    val usedGemini: Boolean = false,
+    val fallbackReason: ChatFailureReason? = null,
+)
+
+data class AskSessionState(
+    val turns: List<AskTurn> = emptyList(),
+    val isThinking: Boolean = false,
+    val streamingPrompt: String? = null,
+    val streamingAnswer: String = "",
+)
+
+/** Single state holder for Ask AI turns and streaming progress shared between ViewModel and standalone UI tests. */
+class AskSessionController(
+    private val scope: CoroutineScope,
+    private val askExecutor: suspend (
+        clips: List<SavedClip>,
+        question: String,
+        historyTurns: List<ChatHistoryMessage>,
+        contextClips: List<SavedClip>,
+        onStreamDelta: suspend (String) -> Unit,
+    ) -> AskAnswerResult,
+) {
+    private val _state = MutableStateFlow(AskSessionState())
+    val state: StateFlow<AskSessionState> = _state.asStateFlow()
+
+    private var activeJob: Job? = null
+    private var initialConsumed: Boolean = false
+
+    fun reset() {
+        activeJob?.cancel()
+        activeJob = null
+        initialConsumed = false
+        _state.value = AskSessionState()
+    }
+
+    fun submitInitialIfNeeded(prompt: String?, clips: List<SavedClip>) {
+        val clean = prompt?.trim().orEmpty()
+        if (initialConsumed || clean.isEmpty()) return
+        initialConsumed = true
+        if (_state.value.turns.isEmpty() && !_state.value.isThinking) {
+            submit(clean, clips)
+        }
+    }
+
+    fun submit(question: String, clips: List<SavedClip>) {
+        val clean = question.trim()
+        val current = _state.value
+        if (clean.isEmpty() || current.isThinking) return
+        initialConsumed = true
+        val clipsById = clips.associateBy { it.id }
+        val contextClips = current.turns.lastOrNull()?.citedClipIds.orEmpty().mapNotNull { clipsById[it] }
+        val history = current.turns.takeLast(6).map { ChatHistoryMessage(it.prompt, it.answer) }
+
+        _state.update {
+            it.copy(
+                isThinking = true,
+                streamingPrompt = clean,
+                streamingAnswer = "",
+            )
+        }
+        activeJob = scope.launch {
+            val res = runCatchingCancellable {
+                askExecutor(clips, clean, history, contextClips) { partial ->
+                    _state.update { it.copy(streamingAnswer = partial) }
+                }
+            }
+                .onFailure { AppDiagnostics.logError("Ask", it) }
+                .getOrNull()
+                ?: localAskAnswer(clips, clean, contextClips)
+
+            _state.update { latest ->
+                latest.copy(
+                    turns = latest.turns + AskTurn(
+                        prompt = clean,
+                        answer = res.answer,
+                        citedClipIds = res.citedClips.map { it.id },
+                        suggestions = res.suggestions,
+                        usedGemini = res.usedGemini,
+                        fallbackReason = res.fallbackReason,
+                    ),
+                    isThinking = false,
+                    streamingPrompt = null,
+                    streamingAnswer = "",
+                )
+            }
+        }
+    }
+}
 
 /** Reactive Room-backed library ViewModel handling intake, edits, flow-based hybrid search, Ask AI, and retries. */
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -56,9 +158,6 @@ class LibraryViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, SearchState.Idle)
 
-    val hasRagEngine: Boolean
-        get() = searchEngine != null
-
     suspend fun addClipLink(rawUrl: String): IntakeEnqueueResult = intakeManager.intakeLink(rawUrl)
 
     fun updateHybridSearch(query: String) {
@@ -73,25 +172,26 @@ class LibraryViewModel(
         return ids.mapNotNull { byId[it] }
     }
 
+    val askSession = AskSessionController(viewModelScope) { activeClips, question, historyTurns, contextClips, onDelta ->
+        askLibrary(question, historyTurns, contextClips, onDelta, activeClips)
+    }
+
+    fun startAskSession() {
+        askSession.reset()
+    }
+
     suspend fun askLibrary(
         question: String,
         historyTurns: List<ChatHistoryMessage> = emptyList(),
-        contextClip: SavedClip? = null,
+        contextClips: List<SavedClip> = emptyList(),
         onStreamDelta: (suspend (String) -> Unit)? = null,
+        snapshotClips: List<SavedClip> = clips.value,
     ): AskAnswerResult {
         val engine = searchEngine
         return if (engine != null) {
-            engine.askQuestion(clips.value, question, historyTurns, contextClip, onStreamDelta)
+            engine.askQuestion(snapshotClips, question, historyTurns, contextClips, onStreamDelta)
         } else {
-            val (reply, source) = answerFromLibrary(clips.value, question, contextClip)
-            val chips = if (source != null && !source.sourceUrl.isNullOrBlank() &&
-                !question.contains("link", ignoreCase = true)
-            ) {
-                listOf("Show the link")
-            } else {
-                emptyList()
-            }
-            AskAnswerResult(reply, listOfNotNull(source), chips, usedGemini = false)
+            localAskAnswer(snapshotClips, question, contextClips)
         }
     }
 

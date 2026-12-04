@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.withContext
 
@@ -36,6 +37,7 @@ class LibrarySearchEngine(
     private val embeddingIndex: EmbeddingIndex? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     clockMs: () -> Long = System::currentTimeMillis,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val queryEmbedCache = QueryEmbedCache(clockMs = clockMs)
 
@@ -94,7 +96,7 @@ class LibrarySearchEngine(
             strongExactIds = strongExactIds,
         ).take(limit)
         emit(SearchState.Results(query = query, orderedIds = fullFusedIds, isRefining = false))
-    }
+    }.flowOn(computeDispatcher)
 
     suspend fun hybridSearch(
         clips: List<SavedClip>,
@@ -115,7 +117,7 @@ class LibrarySearchEngine(
         clips: List<SavedClip>,
         question: String,
         historyTurns: List<ChatHistoryMessage> = emptyList(),
-        contextClip: SavedClip? = null,
+        contextClips: List<SavedClip> = emptyList(),
         onStreamDelta: (suspend (String) -> Unit)? = null,
     ): AskAnswerResult {
         val cleanQuestion = question.trim()
@@ -129,12 +131,14 @@ class LibrarySearchEngine(
         }
 
         val maxRagClips = preferences.askContextLimit.value
-        val retrieved = buildList {
-            hybridSearch(clips, cleanQuestion, limit = maxRagClips).forEach { add(it) }
-            if (contextClip != null && none { it.id == contextClip.id }) {
-                add(0, contextClip)
-            }
-        }.take(maxRagClips)
+        val freshHits = hybridSearch(clips, cleanQuestion, limit = maxRagClips)
+        val missingContext = contextClips.filter { ctx -> !ctx.isAnalyzing && freshHits.none { it.id == ctx.id } }
+        val freshLimit = if (missingContext.isEmpty()) {
+            maxRagClips
+        } else {
+            (maxRagClips - missingContext.size.coerceAtMost((maxRagClips / 2).coerceAtLeast(1))).coerceAtLeast(1)
+        }
+        val retrieved = (freshHits.take(freshLimit) + missingContext).take(maxRagClips)
 
         val selectedModel = preferences.modelName.value
         val apiKey = withContext(ioDispatcher) { preferences.readKeyForRequest() }
@@ -188,21 +192,7 @@ class LibrarySearchEngine(
         if (failureReason != null) {
             AppDiagnostics.log("AskFallback", "Using local library fallback: ${failureReason.name}")
         }
-        val (localReply, localSource) = answerFromLibrary(clips, cleanQuestion, contextClip)
-        val chips = if (localSource != null && !localSource.sourceUrl.isNullOrBlank() &&
-            !cleanQuestion.contains("link", ignoreCase = true)
-        ) {
-            listOf("Show the link")
-        } else {
-            emptyList()
-        }
-        return AskAnswerResult(
-            answer = localReply,
-            citedClips = listOfNotNull(localSource),
-            suggestions = chips,
-            usedGemini = false,
-            fallbackReason = failureReason,
-        )
+        return localAskAnswer(clips, cleanQuestion, contextClips, failureReason)
     }
 
     private suspend fun currentEmbeddingMap(): Map<String, FloatArray> {
@@ -231,4 +221,28 @@ class LibrarySearchEngine(
     companion object {
         private const val DEFAULT_SEARCH_LIMIT = 20
     }
+}
+
+internal fun localAskAnswer(
+    clips: List<SavedClip>,
+    question: String,
+    contextClips: List<SavedClip> = emptyList(),
+    fallbackReason: ChatFailureReason? = null,
+): AskAnswerResult {
+    val clean = question.trim()
+    val (localReply, localSource) = answerFromLibrary(clips, clean, contextClips)
+    val chips = if (localSource != null && !localSource.sourceUrl.isNullOrBlank() &&
+        !clean.contains("link", ignoreCase = true)
+    ) {
+        listOf("Show the link")
+    } else {
+        emptyList()
+    }
+    return AskAnswerResult(
+        answer = localReply,
+        citedClips = listOfNotNull(localSource),
+        suggestions = chips,
+        usedGemini = false,
+        fallbackReason = fallbackReason,
+    )
 }

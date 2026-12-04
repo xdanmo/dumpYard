@@ -125,6 +125,21 @@ fun DumpYardNavHost(
         )
     }
 
+    val removeClipWithUndo: (io.github.xdanmo.dumpyard.library.SavedClip) -> Unit = { removed ->
+        libraryViewModel.removeClip(removed)
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val res = snackbarHostState.showSnackbar(
+                message = "Removed \"${removed.title}\"",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short,
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                libraryViewModel.restoreLastRemoved()
+            }
+        }
+    }
+
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -187,6 +202,9 @@ fun DumpYardNavHost(
                     navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
                 },
                 onOpenAsk = { prompt ->
+                    if (navController.currentDestination?.route?.startsWith(Routes.ASK_BASE) != true) {
+                        libraryViewModel.startAskSession()
+                    }
                     navController.navigate(Routes.ask(prompt)) { launchSingleTop = true }
                 },
                 onAddClipLink = { rawUrl ->
@@ -218,20 +236,7 @@ fun DumpYardNavHost(
                     scope.launch { snackbarHostState.showSnackbar("Queued for re-analysis") }
                 },
                 onSaveClipEdits = libraryViewModel::saveClipEdits,
-                onRemoveClip = { removed ->
-                    libraryViewModel.removeClip(removed)
-                    scope.launch {
-                        snackbarHostState.currentSnackbarData?.dismiss()
-                        val res = snackbarHostState.showSnackbar(
-                            message = "Removed \"${removed.title}\"",
-                            actionLabel = "Undo",
-                            duration = SnackbarDuration.Short,
-                        )
-                        if (res == SnackbarResult.ActionPerformed) {
-                            libraryViewModel.restoreLastRemoved()
-                        }
-                    }
-                },
+                onRemoveClip = removeClipWithUndo,
             )
         }
         composable(
@@ -248,16 +253,13 @@ fun DumpYardNavHost(
                 clips = clips,
                 initialPrompt = entry.arguments?.getString("prompt"),
                 onBack = popBackSafe,
-                onAskQuestion = if (libraryViewModel.hasRagEngine) {
-                    libraryViewModel::askLibrary
-                } else {
-                    null
-                },
+                askController = libraryViewModel.askSession,
+                snackbarHostState = snackbarHostState,
                 findSimilarClips = libraryViewModel::findSimilarClips,
                 onRetryClip = libraryViewModel::retryClip,
                 onReanalyzeClip = libraryViewModel::reanalyzeClip,
                 onSaveClipEdits = libraryViewModel::saveClipEdits,
-                onRemoveClip = libraryViewModel::removeClip,
+                onRemoveClip = removeClipWithUndo,
             )
         }
         composable(Routes.SETTINGS) {

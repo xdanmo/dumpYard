@@ -56,7 +56,8 @@ internal fun scoreAndFilterKeywordMatches(
     }
 
     val lowerQuery = cleanQuery.lowercase(Locale.US)
-    val terms = lowerQuery.split(Regex("""\s+""")).filter { it.isNotEmpty() }.distinct()
+    val terms = TOKEN_SPLIT_REGEX.split(lowerQuery).filter { it.isNotEmpty() }.distinct()
+    if (terms.isEmpty()) return emptyList()
     return searchable.mapNotNull { clip -> scoreClipForQuery(clip, lowerQuery, terms) }
         .sortedByDescending { it.score }
 }
@@ -254,18 +255,22 @@ internal class QueryEmbedCache(
     private fun normalizeKey(query: String): String = query.trim().lowercase(Locale.US)
 }
 
+private val BRACKET_CITATION_GROUP_REGEX = Regex("""\[[^\]]*#\d+[^\]]*]""")
+private val BRACKET_HASH_INDEX_REGEX = Regex("""#(\d+)""")
+
 internal fun extractBracketCitations(
     text: String,
     retrievedClips: List<SavedClip>,
 ): List<SavedClip> {
-    val citationRegex = Regex("""\[#(\d+)\]""")
     val seenIds = LinkedHashSet<String>()
     val result = mutableListOf<SavedClip>()
-    citationRegex.findAll(text).forEach { match ->
-        val idx = match.groupValues[1].toIntOrNull()?.minus(1) ?: return@forEach
-        val clip = retrievedClips.getOrNull(idx) ?: return@forEach
-        if (seenIds.add(clip.id)) {
-            result += clip
+    BRACKET_CITATION_GROUP_REGEX.findAll(text).forEach { groupMatch ->
+        BRACKET_HASH_INDEX_REGEX.findAll(groupMatch.value).forEach { match ->
+            val idx = match.groupValues[1].toIntOrNull()?.minus(1) ?: return@forEach
+            val clip = retrievedClips.getOrNull(idx) ?: return@forEach
+            if (seenIds.add(clip.id)) {
+                result += clip
+            }
         }
     }
     return result

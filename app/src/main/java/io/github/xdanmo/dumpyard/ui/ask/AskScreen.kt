@@ -29,12 +29,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,17 +57,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.xdanmo.dumpyard.ai.ChatFailureReason
 import io.github.xdanmo.dumpyard.ai.ChatHistoryMessage
 import io.github.xdanmo.dumpyard.data.ClipEditDraft
-import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
+import io.github.xdanmo.dumpyard.library.AskSessionController
 import io.github.xdanmo.dumpyard.library.SavedClip
-import io.github.xdanmo.dumpyard.library.answerFromLibrary
 import io.github.xdanmo.dumpyard.search.AskAnswerResult
-import io.github.xdanmo.dumpyard.settings.AppDiagnostics
+import io.github.xdanmo.dumpyard.search.localAskAnswer
 import io.github.xdanmo.dumpyard.ui.common.AdaptiveContentBox
 import io.github.xdanmo.dumpyard.ui.common.AppIcon
 import io.github.xdanmo.dumpyard.ui.common.AppIconKind
+import io.github.xdanmo.dumpyard.ui.common.DumpYardSnackbar
 import io.github.xdanmo.dumpyard.ui.common.SectionLabel
 import io.github.xdanmo.dumpyard.ui.common.SquareTileButton
 import io.github.xdanmo.dumpyard.ui.home.ClipDetailModalSheet
@@ -80,23 +81,8 @@ import io.github.xdanmo.dumpyard.ui.theme.TextMuted
 import io.github.xdanmo.dumpyard.ui.theme.TextPrimary
 import io.github.xdanmo.dumpyard.ui.theme.TextSecondary
 import io.github.xdanmo.dumpyard.ui.theme.ThumbSlate
-import io.github.xdanmo.dumpyard.util.runCatchingCancellable
-import kotlinx.coroutines.launch
-
-private data class AskTurn(
-    val prompt: String,
-    val answer: String,
-    val citedClips: List<SavedClip>,
-    val suggestions: List<String> = emptyList(),
-    val usedGemini: Boolean = false,
-    val fallbackReason: ChatFailureReason? = null,
-)
-
-private val STARTER_PROMPTS = listOf(
-    "App that removes photo backgrounds?",
-    "Focused morning habits",
-    "Cold email tool comparison",
-)
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -108,10 +94,12 @@ fun AskScreen(
         suspend (
             question: String,
             historyTurns: List<ChatHistoryMessage>,
-            contextClip: SavedClip?,
+            contextClips: List<SavedClip>,
             onStreamDelta: suspend (String) -> Unit,
         ) -> AskAnswerResult
     )? = null,
+    askController: AskSessionController? = null,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     findSimilarClips: (String) -> List<SavedClip> = { emptyList() },
     onRetryClip: (String) -> Unit = {},
     onReanalyzeClip: (String) -> Unit = {},
@@ -123,96 +111,53 @@ fun AskScreen(
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
-    fun localTurn(question: String, contextClip: SavedClip?): AskTurn {
-        val (reply, source) = answerFromLibrary(clips, question, contextClip)
-        val chips = if (source != null && !source.sourceUrl.isNullOrBlank() &&
-            !question.contains("link", ignoreCase = true)
-        ) {
-            listOf("Show the link")
-        } else {
-            emptyList()
-        }
-        return AskTurn(prompt = question, answer = reply, citedClips = listOfNotNull(source), suggestions = chips)
-    }
-
-    val turns = remember {
-        mutableStateListOf<AskTurn>().apply {
-            if (!initialPrompt.isNullOrBlank() && onAskQuestion == null) {
-                add(localTurn(initialPrompt.trim(), null))
+    val activeController = askController ?: remember(scope, onAskQuestion) {
+        AskSessionController(scope) { currentClips, question, history, contextClips, onDelta ->
+            if (onAskQuestion != null) {
+                onAskQuestion(question, history, contextClips, onDelta)
+            } else {
+                localAskAnswer(currentClips, question, contextClips)
             }
         }
     }
+    val state by activeController.state.collectAsState()
+    val clipsById = remember(clips) { clips.associateBy { it.id } }
+    val starterPrompts = remember(clips) {
+        clips.asSequence()
+            .filter { !it.isAnalyzing && it.title.isNotBlank() }
+            .take(3)
+            .map { it.title }
+            .toList()
+    }
+
     var composerText by rememberSaveable { mutableStateOf("") }
-    var isThinking by remember { mutableStateOf(false) }
-    var streamingPrompt by remember { mutableStateOf<String?>(null) }
-    var streamingAnswer by remember { mutableStateOf("") }
     var inspectingClipId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingAutoScroll by remember { mutableStateOf(turns.isNotEmpty()) }
     val inspectingClip = remember(clips, inspectingClipId) {
-        inspectingClipId?.let { id -> clips.firstOrNull { it.id == id } }
+        inspectingClipId?.let { id -> clipsById[id] }
     }
 
     fun submitQuestion(question: String) {
         val clean = question.trim()
-        if (clean.isEmpty() || isThinking) return
+        if (clean.isEmpty() || state.isThinking) return
         focusManager.clearFocus()
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val contextClip = turns.lastOrNull()?.citedClips?.firstOrNull()
-
-        if (onAskQuestion == null) {
-            turns.add(localTurn(clean, contextClip))
-            pendingAutoScroll = true
-            return
-        }
-
-        val history = turns.takeLast(6).map { ChatHistoryMessage(it.prompt, it.answer) }
-        streamingPrompt = clean
-        streamingAnswer = ""
-        isThinking = true
-        scope.launch {
-            val res = runCatchingCancellable {
-                onAskQuestion(clean, history, contextClip) { partial ->
-                    streamingAnswer = partial
-                    pendingAutoScroll = true
-                }
-            }
-                .onFailure { AppDiagnostics.logError("Ask", it) }
-                .getOrNull()
-            isThinking = false
-            streamingPrompt = null
-            streamingAnswer = ""
-            if (res != null) {
-                turns.add(
-                    AskTurn(
-                        prompt = clean,
-                        answer = res.answer,
-                        citedClips = res.citedClips,
-                        suggestions = res.suggestions,
-                        usedGemini = res.usedGemini,
-                        fallbackReason = res.fallbackReason,
-                    ),
-                )
-            } else {
-                turns.add(localTurn(clean, contextClip))
-            }
-            pendingAutoScroll = true
-        }
+        activeController.submit(clean, clips)
     }
 
-    LaunchedEffect(initialPrompt) {
-        val clean = initialPrompt?.trim().orEmpty()
-        if (clean.isNotEmpty() && onAskQuestion != null && turns.isEmpty()) {
-            submitQuestion(clean)
-        }
+    LaunchedEffect(initialPrompt, activeController) {
+        activeController.submitInitialIfNeeded(initialPrompt, clips)
     }
 
-    LaunchedEffect(pendingAutoScroll, scrollState.maxValue, isThinking) {
-        if (!pendingAutoScroll && !isThinking) return@LaunchedEffect
+    LaunchedEffect(state.turns.size, state.streamingAnswer, state.isThinking) {
+        if (state.turns.isEmpty() && !state.isThinking) return@LaunchedEffect
+        val nearBottom = scrollState.maxValue - scrollState.value <= 160 || state.streamingAnswer.isEmpty()
+        if (!nearBottom) return@LaunchedEffect
         withFrameNanos { }
         val target = scrollState.maxValue
-        scrollState.animateScrollTo(target)
-        if (scrollState.maxValue == target && !isThinking) {
-            pendingAutoScroll = false
+        if (state.isThinking && state.streamingAnswer.isNotEmpty()) {
+            scrollState.scrollTo(target)
+        } else {
+            scrollState.animateScrollTo(target)
         }
     }
 
@@ -259,7 +204,7 @@ fun AskScreen(
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                if (turns.isEmpty() && !isThinking) {
+                if (state.turns.isEmpty() && !state.isThinking) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -282,36 +227,44 @@ fun AskScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
-                            SectionLabel("Try asking")
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                STARTER_PROMPTS.forEach { sample ->
-                                    Surface(
-                                        onClick = { submitQuestion(sample) },
-                                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = BgRaised,
-                                        border = BorderStroke(1.dp, Hairline),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
+                            if (starterPrompts.isNotEmpty()) {
+                                SectionLabel("Try asking")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    starterPrompts.forEach { sample ->
+                                        Surface(
+                                            onClick = { submitQuestion(sample) },
+                                            modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = BgRaised,
+                                            border = BorderStroke(1.dp, Hairline),
                                         ) {
-                                            Text(
-                                                text = sample,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = TextPrimary,
-                                            )
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = sample,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = TextPrimary,
+                                                )
+                                            }
                                         }
                                     }
                                 }
+                            } else {
+                                Text(
+                                    text = "Save a Reel or Short first, then ask about it here.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextMuted,
+                                )
                             }
                         }
                     }
                 } else {
-                    turns.forEach { turn ->
+                    state.turns.forEach { turn ->
                         Box(modifier = Modifier.fillMaxWidth()) {
                             Surface(
                                 modifier = Modifier
@@ -353,7 +306,10 @@ fun AskScreen(
                             )
                         }
 
-                        turn.citedClips.forEach { source ->
+                        val liveCitedClips = remember(turn.citedClipIds, clipsById) {
+                            turn.citedClipIds.mapNotNull { clipsById[it] }
+                        }
+                        liveCitedClips.forEach { source ->
                             SourceClipCard(
                                 clip = source,
                                 onClick = { inspectingClipId = source.id },
@@ -389,8 +345,8 @@ fun AskScreen(
                         }
                     }
 
-                    if (isThinking) {
-                        streamingPrompt?.let { pendingQ ->
+                    if (state.isThinking) {
+                        state.streamingPrompt?.let { pendingQ ->
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 Surface(
                                     modifier = Modifier
@@ -414,9 +370,9 @@ fun AskScreen(
                                 }
                             }
                         }
-                        if (streamingAnswer.isNotEmpty()) {
+                        if (state.streamingAnswer.isNotEmpty()) {
                             Text(
-                                text = streamingAnswer,
+                                text = state.streamingAnswer,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
@@ -432,12 +388,22 @@ fun AskScreen(
                                 color = Accent,
                             )
                             Text(
-                                text = if (streamingAnswer.isEmpty()) "Searching your saved clips…" else "Streaming answer…",
+                                text = if (state.streamingAnswer.isEmpty()) "Searching your dumpyard…" else "Streaming answer…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted,
                             )
                         }
                     }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+            ) {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    DumpYardSnackbar(snackbarData = data)
                 }
             }
 
@@ -466,7 +432,7 @@ fun AskScreen(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
                         onSend = {
-                            if (!isThinking && composerText.isNotBlank()) {
+                            if (!state.isThinking && composerText.isNotBlank()) {
                                 val sent = composerText
                                 composerText = ""
                                 submitQuestion(sent)
@@ -489,7 +455,7 @@ fun AskScreen(
                         inner()
                     },
                 )
-                val canSend = composerText.isNotBlank() && !isThinking
+                val canSend = composerText.isNotBlank() && !state.isThinking
                 Surface(
                     onClick = {
                         val sent = composerText
@@ -518,7 +484,10 @@ fun AskScreen(
     }
 
     inspectingClip?.let { clip ->
-        val similarClips = remember(clip.id, clips) { findSimilarClips(clip.id) }
+        var similarClips by remember(clip.id) { mutableStateOf<List<SavedClip>>(emptyList()) }
+        LaunchedEffect(clip.id, clips) {
+            similarClips = withContext(Dispatchers.Default) { findSimilarClips(clip.id) }
+        }
         ClipDetailModalSheet(
             clip = clip,
             similarClips = similarClips,
