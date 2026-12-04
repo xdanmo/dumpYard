@@ -19,6 +19,7 @@ import io.github.xdanmo.dumpyard.intake.extractShareUrl
 import io.github.xdanmo.dumpyard.intake.resolveInstagramShareRedirect
 import io.github.xdanmo.dumpyard.library.ClipLinkStatus
 import io.github.xdanmo.dumpyard.library.SavedClip
+import io.github.xdanmo.dumpyard.search.EmbeddingIndex
 import io.github.xdanmo.dumpyard.search.SearchThresholds
 import io.github.xdanmo.dumpyard.search.rankSimilarVectors
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
@@ -69,6 +70,9 @@ class ClipIntakeManager(
     private val shareRedirectResolver: suspend (String) -> String? = ::resolveInstagramShareRedirect,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val immediateScope: CoroutineScope? = null,
+    private val embeddingIndex: EmbeddingIndex? = null,
+    private val onNotifyBatchComplete: () -> Unit = {},
+    private val onNotifyAttention: (Int) -> Unit = {},
 ) {
     private val updateMutex = Mutex()
     private val processMutex = Mutex()
@@ -191,6 +195,17 @@ class ClipIntakeManager(
             )
             return false
         }
+        if (requiresWifiWait(clipId)) {
+            repository.markStatus(
+                id = clipId,
+                status = ClipIntakeStatus.FAILED,
+                errorKind = DownloadErrorKind.NETWORK,
+                errorMessage = "Waiting for Wi-Fi. Source link saved — tap Retry on Wi-Fi or change Settings.",
+                retryActionLabel = "Retry now",
+            )
+            workScheduler.replaceIntake(clipId, wifiOnly = true)
+            return false
+        }
 
         repository.markStatus(id = clipId, status = ClipIntakeStatus.QUEUED)
         workScheduler.replaceIntake(clipId, wifiOnly = false)
@@ -206,10 +221,21 @@ class ClipIntakeManager(
         if (failedIds.isEmpty() || !networkStatus.isOnline()) return 0
         var enqueued = 0
         failedIds.forEach { id ->
-            repository.markStatus(id = id, status = ClipIntakeStatus.QUEUED)
-            workScheduler.replaceIntake(id, wifiOnly = false)
-            launchImmediate(id)
-            enqueued += 1
+            if (requiresWifiWait(id)) {
+                repository.markStatus(
+                    id = id,
+                    status = ClipIntakeStatus.FAILED,
+                    errorKind = DownloadErrorKind.NETWORK,
+                    errorMessage = "Waiting for Wi-Fi. Source link saved — tap Retry on Wi-Fi or change Settings.",
+                    retryActionLabel = "Retry now",
+                )
+                workScheduler.replaceIntake(id, wifiOnly = true)
+            } else {
+                repository.markStatus(id = id, status = ClipIntakeStatus.QUEUED)
+                workScheduler.replaceIntake(id, wifiOnly = false)
+                launchImmediate(id)
+                enqueued += 1
+            }
         }
         AppDiagnostics.log("Queue", "Retry-all enqueued $enqueued items")
         return enqueued
@@ -249,6 +275,11 @@ class ClipIntakeManager(
         return kicked
     }
 
+    private fun requiresWifiWait(clipId: String): Boolean =
+        clipId.startsWith("instagram:") &&
+            preferences.wifiOnlyDownloads.value &&
+            !networkStatus.isUnmetered()
+
     private fun canRunImmediately(clipId: String, wifiOnly: Boolean): Boolean {
         if (!networkStatus.isOnline()) return false
         val needsDownload = clipId.startsWith("instagram:")
@@ -265,6 +296,7 @@ class ClipIntakeManager(
                 val outcome = processClip(clipId)
                 if (outcome !is ProcessOutcome.RetryLater) {
                     workScheduler.cancelIntake(clipId)
+                    notifyOutcomeIfIdle(outcome)
                 }
             } catch (ce: CancellationException) {
                 withContext(NonCancellable) { markInterrupted(clipId) }
@@ -273,9 +305,27 @@ class ClipIntakeManager(
                 AppDiagnostics.logError("IntakeNow", t)
                 markFailed(clipId, t)
                 workScheduler.cancelIntake(clipId)
+                onNotifyAttention(failedCount().coerceAtLeast(1))
             } finally {
                 queuedImmediateIds.remove(clipId)
             }
+        }
+    }
+
+    internal suspend fun notifyOutcomeIfIdle(
+        outcome: ProcessOutcome,
+        onComplete: () -> Unit = onNotifyBatchComplete,
+        onAttention: (Int) -> Unit = onNotifyAttention,
+    ) {
+        when (outcome) {
+            ProcessOutcome.Done -> if (!hasActiveQueuedJobs()) {
+                val failed = failedCount()
+                if (failed > 0) onAttention(failed) else onComplete()
+            }
+            is ProcessOutcome.Permanent -> if (!hasActiveQueuedJobs()) {
+                onAttention(failedCount().coerceAtLeast(1))
+            }
+            is ProcessOutcome.RetryLater -> Unit
         }
     }
 
@@ -381,13 +431,14 @@ class ClipIntakeManager(
                 val vector = embedder.embed(doc, apiKey, isQuery = false)
                 repository.saveAnalysisResult(clipId, result.analysis, vector)
                 if (vector != null) {
-                    val similarId = rankSimilarVectors(
-                        targetVector = vector,
-                        vectors = repository.listAllEmbeddings(),
-                        excludeId = clipId,
-                        minSimilarity = SearchThresholds.NEAR_DUPLICATE_NOTIFY_THRESHOLD,
-                        limit = 1,
-                    ).firstOrNull()
+                    val similarId = embeddingIndex?.findClosestDuplicate(clipId, vector)
+                        ?: rankSimilarVectors(
+                            targetVector = vector,
+                            vectors = repository.listAllEmbeddings(),
+                            excludeId = clipId,
+                            minSimilarity = SearchThresholds.NEAR_DUPLICATE_NOTIFY_THRESHOLD,
+                            limit = 1,
+                        ).firstOrNull()
                     if (similarId != null) {
                         val similarTitle = repository.findEntityById(similarId)?.title
                         if (!similarTitle.isNullOrBlank()) {
@@ -502,12 +553,12 @@ class ClipIntakeManager(
         return primary
     }
 
-    suspend fun refreshDownloaderVersion(): String? {
+    suspend fun refreshDownloaderVersion(): String? = updateMutex.withLock {
         val version = downloader.currentVersion()
         if (!version.isNullOrBlank()) {
             preferences.recordDownloaderStatus(version, preferences.lastYtdlpUpdateCheckMs.value)
         }
-        return version
+        version
     }
 
     suspend fun clearTempMediaCache() {

@@ -1,6 +1,7 @@
 package io.github.xdanmo.dumpyard.downloader
 
 import io.github.xdanmo.dumpyard.data.DownloadErrorKind
+import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import java.util.Locale
 
 data class TempVideoDownload(
@@ -22,7 +23,7 @@ data class DownloadFailureInfo(
 
 /** Classifies yt-dlp and transport errors into clear actions without hiding auth/format issues as private. */
 fun classifyDownloadError(rawError: String?, isOnline: Boolean): DownloadFailureInfo {
-    val msg = rawError.orEmpty()
+    val msg = AppDiagnostics.scrub(rawError.orEmpty())
     val lower = msg.lowercase(Locale.US)
     val brief = msg.lineSequence()
         .lastOrNull { it.isNotBlank() }

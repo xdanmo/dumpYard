@@ -7,6 +7,7 @@ import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.util.runCatchingCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.Locale
 
 data class ClipEditDraft(
     val title: String,
@@ -68,6 +69,7 @@ class ClipRepository(
 
     suspend fun searchFtsIds(rawQuery: String): List<String> {
         val tokens = rawQuery.trim()
+            .lowercase(Locale.US)
             .split(Regex("[^\\p{L}\\p{N}_]+"))
             .map { it.trim() }
             .filter { it.length >= 2 }
@@ -186,7 +188,8 @@ class ClipRepository(
 
     fun observeEmbeddingRows(): Flow<List<EmbeddingRow>> = dao.observeEmbeddingRows()
 
-    suspend fun listExportableEntities(): List<ClipEntity> = dao.listAll()
+    suspend fun listExportableBatch(limit: Int, offset: Int): List<ClipEntity> =
+        dao.listPaged(limit, offset)
 
     suspend fun finalizeBackupEmbeddings(pendingSentinel: String, compatible: Boolean, model: String) {
         if (compatible) {

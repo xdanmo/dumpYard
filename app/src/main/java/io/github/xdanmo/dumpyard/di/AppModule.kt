@@ -16,6 +16,7 @@ import io.github.xdanmo.dumpyard.downloader.YtDlpDownloader
 import io.github.xdanmo.dumpyard.library.LibraryViewModel
 import io.github.xdanmo.dumpyard.queue.AndroidNetworkStatusProvider
 import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
+import io.github.xdanmo.dumpyard.queue.ClipIntakeWorker
 import io.github.xdanmo.dumpyard.queue.NetworkStatusProvider
 import io.github.xdanmo.dumpyard.queue.WorkManagerScheduler
 import io.github.xdanmo.dumpyard.queue.WorkScheduler
@@ -47,6 +48,7 @@ val appModule = module {
     single<MediaDownloader> { YtDlpDownloader(androidContext()) }
     single<NetworkStatusProvider> { AndroidNetworkStatusProvider(androidContext()) }
     single<WorkScheduler> { WorkManagerScheduler(androidContext(), get()) }
+    single { EmbeddingIndex(get(), CoroutineScope(SupervisorJob() + Dispatchers.Default)) }
     single {
         ClipIntakeManager(
             get(),
@@ -57,14 +59,15 @@ val appModule = module {
             get(),
             get(),
             immediateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            embeddingIndex = get(),
+            onNotifyBatchComplete = { ClipIntakeWorker.notifyBatchComplete(androidContext()) },
+            onNotifyAttention = { failed -> ClipIntakeWorker.notifyNeedsAttention(androidContext(), failed) },
         )
     }
-    single { EmbeddingIndex(get(), CoroutineScope(SupervisorJob() + Dispatchers.Default)) }
     single { LibrarySearchEngine(get(), get(), get(), get(), get(), get()) }
     single {
         BackupManager(
             repository = get(),
-            intakeManager = get(),
             workScheduler = get(),
             contentResolver = androidContext().contentResolver,
             snapshotDir = File(androidContext().filesDir, "backups"),

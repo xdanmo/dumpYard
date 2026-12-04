@@ -15,7 +15,6 @@ import io.github.xdanmo.dumpyard.data.encodeStringList
 import io.github.xdanmo.dumpyard.data.toFloatArray
 import io.github.xdanmo.dumpyard.intake.classifyClipLink
 import io.github.xdanmo.dumpyard.library.ClipLinkStatus
-import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
 import io.github.xdanmo.dumpyard.queue.WorkScheduler
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.util.runCatchingCancellable
@@ -60,7 +59,6 @@ data class BackupImportResult(
  */
 class BackupManager(
     private val repository: ClipRepository,
-    @Suppress("unused") private val intakeManager: ClipIntakeManager? = null,
     private val workScheduler: WorkScheduler? = null,
     private val contentResolver: ContentResolver? = null,
     private val snapshotDir: File? = null,
@@ -75,15 +73,31 @@ class BackupManager(
 
     suspend fun importFromUri(uri: Uri): BackupImportResult = withContext(ioDispatcher) {
         val resolver = requireNotNull(contentResolver) { "ContentResolver is required to import by Uri." }
-        val snapshotPath = createPreImportSnapshotIfNeeded()
+        val hasExactEntry = resolver.openInputStream(uri)?.use { probe ->
+            ZipInputStream(BufferedInputStream(probe)).use(::containsExactArchiveEntry)
+        } ?: error("Could not open selected backup file.")
         val stream = resolver.openInputStream(uri) ?: error("Could not open selected backup file.")
-        stream.use { importFromZipInternal(it, snapshotPath, replaceExisting = false) }
+        stream.use {
+            importFromZipInternal(
+                input = it,
+                createSnapshot = true,
+                replaceExisting = false,
+                preferExactName = hasExactEntry,
+            )
+        }
     }
 
     suspend fun restoreSnapshot(snapshotPath: String): BackupImportResult = withContext(ioDispatcher) {
         val file = File(snapshotPath)
         if (!file.exists()) error("Saved pre-import snapshot is no longer available.")
-        FileInputStream(file).use { importFromZipInternal(it, snapshotPath = null, replaceExisting = true) }
+        FileInputStream(file).use {
+            importFromZipInternal(
+                input = it,
+                createSnapshot = false,
+                replaceExisting = true,
+                preferExactName = true,
+            )
+        }
     }
 
     suspend fun exportToZip(output: OutputStream): BackupExportResult = withContext(ioDispatcher) {
@@ -91,36 +105,51 @@ class BackupManager(
     }
 
     suspend fun importFromZip(input: InputStream): BackupImportResult = withContext(ioDispatcher) {
-        val snapshotPath = createPreImportSnapshotIfNeeded()
-        importFromZipInternal(input, snapshotPath, replaceExisting = false)
+        importFromZipInternal(
+            input = input,
+            createSnapshot = true,
+            replaceExisting = false,
+            preferExactName = false,
+        )
     }
 
     private suspend fun exportToZipInternal(output: OutputStream): BackupExportResult {
-        val clips = repository.listExportableEntities()
         val encoder = Base64.getEncoder()
-        ZipOutputStream(BufferedOutputStream(output)).use { zip ->
-            zip.putNextEntry(ZipEntry(ARCHIVE_ENTRY_NAME))
-            val writer = BufferedWriter(OutputStreamWriter(zip, Charsets.UTF_8))
-            writer.write("{\n")
-            writer.write("  \"format_version\": $FORMAT_VERSION,\n")
-            writer.write("  \"app_version\": ${JSONObject.quote(BuildConfig.VERSION_NAME)},\n")
-            writer.write("  \"exported_at_ms\": ${clockMs()},\n")
-            writer.write("  \"embedding_model\": ${JSONObject.quote(GeminiEmbedder.EMBEDDING_MODEL)},\n")
-            writer.write("  \"embedding_dim\": ${GeminiEmbedder.EMBEDDING_DIM},\n")
-            writer.write("  \"clips\": [\n")
-            clips.forEachIndexed { index, entity ->
-                writer.write("    ")
-                writer.write(entityToJson(entity, encoder).toString())
-                if (index + 1 < clips.size) writer.write(",")
-                writer.write("\n")
+        var exportedCount = 0
+        repository.withTransaction {
+            ZipOutputStream(BufferedOutputStream(output)).use { zip ->
+                zip.putNextEntry(ZipEntry(ARCHIVE_ENTRY_NAME))
+                val writer = BufferedWriter(OutputStreamWriter(zip, Charsets.UTF_8))
+                writer.write("{\n")
+                writer.write("  \"format_version\": $FORMAT_VERSION,\n")
+                writer.write("  \"app_version\": ${JSONObject.quote(BuildConfig.VERSION_NAME)},\n")
+                writer.write("  \"exported_at_ms\": ${clockMs()},\n")
+                writer.write("  \"embedding_model\": ${JSONObject.quote(GeminiEmbedder.EMBEDDING_MODEL)},\n")
+                writer.write("  \"embedding_dim\": ${GeminiEmbedder.EMBEDDING_DIM},\n")
+                writer.write("  \"clips\": [\n")
+                var offset = 0
+                var firstWritten = false
+                while (true) {
+                    val batch = repository.listExportableBatch(IMPORT_BATCH_SIZE, offset)
+                    if (batch.isEmpty()) break
+                    for (entity in batch) {
+                        if (firstWritten) writer.write(",\n")
+                        writer.write("    ")
+                        writer.write(entityToJson(entity, encoder).toString())
+                        firstWritten = true
+                        exportedCount += 1
+                    }
+                    offset += batch.size
+                }
+                if (firstWritten) writer.write("\n")
+                writer.write("  ]\n")
+                writer.write("}\n")
+                writer.flush()
+                zip.closeEntry()
             }
-            writer.write("  ]\n")
-            writer.write("}\n")
-            writer.flush()
-            zip.closeEntry()
         }
-        AppDiagnostics.log("Backup", "Exported ${clips.size} clips (v$FORMAT_VERSION, no keys/cookies)")
-        return BackupExportResult(clipCount = clips.size)
+        AppDiagnostics.log("Backup", "Exported $exportedCount clips (v$FORMAT_VERSION, no keys/cookies)")
+        return BackupExportResult(clipCount = exportedCount)
     }
 
     private suspend fun createPreImportSnapshotIfNeeded(): String? {
@@ -150,16 +179,21 @@ class BackupManager(
 
     private suspend fun importFromZipInternal(
         input: InputStream,
-        snapshotPath: String?,
+        createSnapshot: Boolean,
         replaceExisting: Boolean,
+        preferExactName: Boolean,
     ): BackupImportResult {
         var totalImported = 0
         var totalSkipped = 0
         var totalInvalid = 0
+        var snapshotPath: String? = null
 
         ZipInputStream(BufferedInputStream(input)).use { zip ->
-            val targetEntry = seekBackupJsonEntry(zip)
+            val targetEntry = seekBackupJsonEntry(zip, preferExactName)
                 ?: error("Backup zip did not contain $ARCHIVE_ENTRY_NAME")
+            if (createSnapshot) {
+                snapshotPath = createPreImportSnapshotIfNeeded()
+            }
             val isExactEntryName = targetEntry.name == ARCHIVE_ENTRY_NAME
             val decoder = Base64.getDecoder()
 
@@ -227,15 +261,25 @@ class BackupManager(
         )
     }
 
-    private fun seekBackupJsonEntry(zip: ZipInputStream): ZipEntry? {
+    private fun containsExactArchiveEntry(zip: ZipInputStream): Boolean {
+        var entry = zip.nextEntry
+        while (entry != null) {
+            if (!entry.isDirectory && entry.name == ARCHIVE_ENTRY_NAME) return true
+            entry = zip.nextEntry
+        }
+        return false
+    }
+
+    private fun seekBackupJsonEntry(zip: ZipInputStream, preferExactName: Boolean = false): ZipEntry? {
         var entry = zip.nextEntry
         while (entry != null) {
             if (!entry.isDirectory) {
                 val name = entry.name
-                val isRootJson = '/' !in name && '\\' !in name && !name.contains("..") &&
-                    name.endsWith(".json", ignoreCase = true)
-                if (name == ARCHIVE_ENTRY_NAME || isRootJson) {
-                    return entry
+                if (name == ARCHIVE_ENTRY_NAME) return entry
+                if (!preferExactName) {
+                    val isRootJson = '/' !in name && '\\' !in name && !name.contains("..") &&
+                        name.endsWith(".json", ignoreCase = true)
+                    if (isRootJson) return entry
                 }
             }
             entry = zip.nextEntry

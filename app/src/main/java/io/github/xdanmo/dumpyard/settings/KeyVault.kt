@@ -162,7 +162,7 @@ class KeyVault internal constructor(
             remove(ivKey)
             remove(ctKey)
             if (tailKey != null) remove(tailKey)
-        }.commit()
+        }.apply()
     }
 
     companion object {

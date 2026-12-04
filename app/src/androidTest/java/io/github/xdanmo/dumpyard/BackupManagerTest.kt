@@ -289,12 +289,43 @@ class BackupManagerTest {
         val uriManager = BackupManager(
             repository = repository,
             contentResolver = context.contentResolver,
+            snapshotDir = snapshotDir,
             ioDispatcher = Dispatchers.IO,
         )
         val res = uriManager.exportToUri(Uri.fromFile(tempOut))
         assertEquals(1, res.clipCount)
         assertTrue(tempOut.exists() && tempOut.length() > 0L)
+
+        // Invalid zip must not create or evict pre-import snapshots
+        val beforeSnaps = snapshotDir.listFiles { f -> f.name.startsWith("pre_import_") }?.map { it.name }?.toSet().orEmpty()
+        val badZipFile = File(context.cacheDir, "not_a_backup.zip").apply {
+            writeBytes(zipOf("other.txt" to "hello"))
+        }
+        try {
+            uriManager.importFromUri(Uri.fromFile(badZipFile))
+            fail("Expected missing backup entry error")
+        } catch (_: IllegalStateException) {
+        }
+        val afterSnaps = snapshotDir.listFiles { f -> f.name.startsWith("pre_import_") }?.map { it.name }?.toSet().orEmpty()
+        assertEquals(beforeSnaps, afterSnaps)
+
+        // Archive with metadata .json preceding dumpyard_library.json imports cleanly
+        val multiJsonZip = File(context.cacheDir, "multi_json.zip")
+        ZipOutputStream(multiJsonZip.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("meta.json"))
+            zos.write("""{"note":"extra"}""".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry(BackupManager.ARCHIVE_ENTRY_NAME))
+            zos.write("""{"format_version":3,"clips":[{"normalized_url":"https://www.youtube.com/shorts/ExtraJson11","title":"After Meta","summary":"Imported ok"}]}""".toByteArray())
+            zos.closeEntry()
+        }
+        val multiRes = uriManager.importFromUri(Uri.fromFile(multiJsonZip))
+        assertEquals(1, multiRes.importedCount)
+        assertNotNull(repository.findByCanonicalId("youtube:ExtraJson11"))
+
         tempOut.delete()
+        badZipFile.delete()
+        multiJsonZip.delete()
     }
 
     private fun zipOf(entry: Pair<String, String>): ByteArray {

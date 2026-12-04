@@ -120,7 +120,9 @@ import io.github.xdanmo.dumpyard.ui.theme.Positive
 import io.github.xdanmo.dumpyard.ui.theme.TextMuted
 import io.github.xdanmo.dumpyard.ui.theme.TextPrimary
 import io.github.xdanmo.dumpyard.ui.theme.TextSecondary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val EaseOutUi = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
@@ -205,26 +207,33 @@ fun HomeScreen(
             .map { it.key }
     }
 
-    val filteredClips = remember(
-        clips,
-        selectedTagFilter,
-        filterFailedOnly,
-        searchQuery,
-        searchState,
-    ) {
-        val scoped = clips.filter { clip ->
+    val scopedClips = remember(clips, selectedTagFilter, filterFailedOnly) {
+        clips.filter { clip ->
             val tagOk = selectedTagFilter == null || clip.tags.any { it.equals(selectedTagFilter, ignoreCase = true) }
             val failedOk = !filterFailedOnly || clip.intakeStatus == ClipIntakeStatus.FAILED || clip.intakeStatus == ClipIntakeStatus.WAITING_QUOTA
             tagOk && failedOk
         }
-        val cleanQuery = searchQuery.trim()
+    }
+    var asyncFallbackMatches by remember { mutableStateOf<Pair<String, List<SavedClip>>?>(null) }
+    val cleanQuery = searchQuery.trim()
+    LaunchedEffect(scopedClips, cleanQuery, searchState) {
+        if (cleanQuery.isEmpty() || (searchState is SearchState.Results && searchState.query == cleanQuery)) {
+            asyncFallbackMatches = null
+        } else {
+            val matches = withContext(Dispatchers.Default) {
+                searchClips(scopedClips, cleanQuery).map { it.clip }
+            }
+            asyncFallbackMatches = cleanQuery to matches
+        }
+    }
+    val filteredClips = remember(scopedClips, cleanQuery, searchState, asyncFallbackMatches) {
         if (cleanQuery.isEmpty()) {
-            scoped
+            scopedClips
         } else if (searchState is SearchState.Results && searchState.query == cleanQuery) {
-            val allowedByFilter = scoped.associateBy { it.id }
+            val allowedByFilter = scopedClips.associateBy { it.id }
             searchState.orderedIds.mapNotNull { allowedByFilter[it] }
         } else {
-            searchClips(scoped, cleanQuery).map { it.clip }
+            asyncFallbackMatches?.takeIf { it.first == cleanQuery }?.second ?: scopedClips
         }
     }
 
@@ -727,7 +736,10 @@ fun HomeScreen(
         }
 
         inspectingClip?.let { clip ->
-            val similarClips = remember(clip.id, clips) { findSimilarClips(clip.id) }
+            var similarClips by remember(clip.id) { mutableStateOf<List<SavedClip>>(emptyList()) }
+            LaunchedEffect(clip.id, clips) {
+                similarClips = withContext(Dispatchers.Default) { findSimilarClips(clip.id) }
+            }
             ClipDetailModalSheet(
                 clip = clip,
                 similarClips = similarClips,

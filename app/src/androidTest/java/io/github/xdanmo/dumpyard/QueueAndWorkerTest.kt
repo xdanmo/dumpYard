@@ -368,6 +368,7 @@ class QueueAndWorkerTest {
             override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>) =
                 error("Unused")
         }
+        var completeCount = 0
         val manager = ClipIntakeManager(
             repository = repository,
             downloader = noopDownloader,
@@ -376,6 +377,7 @@ class QueueAndWorkerTest {
             networkStatus = onlineNetwork,
             workScheduler = trackingScheduler,
             immediateScope = immediateScope,
+            onNotifyBatchComplete = { completeCount += 1 },
         )
         suspend fun awaitReady(id: String) {
             repeat(80) {
@@ -389,6 +391,7 @@ class QueueAndWorkerTest {
             val queued = manager.intakeLink("https://youtu.be/ImmNow11111") as IntakeEnqueueResult.Queued
             awaitReady(queued.clip.id)
             assertTrue("youtube:ImmNow11111" in cancelled)
+            assertTrue(completeCount >= 1)
 
             val stalled = ClipEntity(
                 id = "youtube:StalledQ111",

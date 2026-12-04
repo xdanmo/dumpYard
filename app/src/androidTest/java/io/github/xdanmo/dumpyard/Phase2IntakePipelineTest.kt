@@ -378,7 +378,7 @@ class Phase2IntakePipelineTest {
 
         val manager = ClipIntakeManager(repository, fakeDownloader, fakeAnalyzer, preferences, onlineNet, WorkScheduler { _, _ -> }, embedder)
         val searchEngine = LibrarySearchEngine(repository, embedder, chatClient, preferences, onlineNet)
-        val backupManager = BackupManager(repository, manager)
+        val backupManager = BackupManager(repository)
 
         // First real upload must not receive sample preview tags; second upload must receive real saved tags
         val queued = manager.intakeLink("https://youtu.be/Raycast1234") as IntakeEnqueueResult.Queued
@@ -546,7 +546,7 @@ class Phase2IntakePipelineTest {
             zip.write(importedJson.toByteArray())
             zip.closeEntry()
         }
-        BackupManager(repository, manager).importFromZip(ByteArrayInputStream(zos.toByteArray()))
+        BackupManager(repository).importFromZip(ByteArrayInputStream(zos.toByteArray()))
         val importedClip = repository.findByCanonicalId("youtube:ImportTest1")!!
         assertEquals(ClipIntakeStatus.FAILED, importedClip.intakeStatus)
         assertEquals(BackupManager.MISSING_ANALYSIS_MESSAGE, importedClip.errorMessage)
@@ -751,5 +751,72 @@ class Phase2IntakePipelineTest {
         assertTrue(answer.usedGemini)
         assertNull(answer.fallbackReason)
         assertEquals(listOf("gemini-3.8-flash", AppPreferences.DEFAULT_MODEL), chatModels)
+    }
+
+    @Test
+    fun retryClipRespectsWifiOnlyOnMeteredNetworkAndFtsHandlesUppercaseOperators(): Unit = runBlocking {
+        preferences.setWifiOnlyDownloads(true)
+        var online = true
+        var unmetered = false
+        val meteredNet = object : NetworkStatusProvider {
+            override fun isOnline(): Boolean = online
+            override fun isUnmetered(): Boolean = unmetered
+        }
+        val wifiScheduled = mutableListOf<Pair<String, Boolean>>()
+        val trackingScheduler = object : WorkScheduler {
+            override fun enqueueIntake(clipId: String, wifiOnly: Boolean) {
+                wifiScheduled += clipId to wifiOnly
+            }
+            override fun replaceIntake(clipId: String, wifiOnly: Boolean) {
+                wifiScheduled += clipId to wifiOnly
+            }
+        }
+        val manager = ClipIntakeManager(
+            repository = repository,
+            downloader = object : MediaDownloader {
+                override suspend fun currentVersion(): String? = null
+                override suspend fun updateBinary() = DownloaderUpdateResult.AlreadyUpToDate(null)
+                override suspend fun downloadTempMp4(url: String, canonicalId: String, cookiesContent: String?) =
+                    error("Must not download on metered network when wifiOnly is on")
+                override fun clearTempCache() {}
+            },
+            videoAnalyzer = object : VideoAnalyzer {
+                override suspend fun analyzeYouTubeUrl(youtubeUrl: String, apiKey: String, model: String, existingTags: List<String>) =
+                    error("Unused")
+                override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>) =
+                    error("Unused")
+            },
+            preferences = preferences,
+            networkStatus = meteredNet,
+            workScheduler = trackingScheduler,
+        )
+
+        val ig = manager.intakeLink("https://www.instagram.com/reel/Metered1/") as IntakeEnqueueResult.Queued
+        assertTrue(ig.waitingWifi)
+        assertEquals(false, manager.retryClip(ig.clip.id))
+        assertEquals(0, manager.retryAllFailed())
+        assertTrue(wifiScheduled.all { it.second })
+
+        // FTS4 must not fail on uppercase boolean keywords AND/OR/NOT/NEAR
+        assertTrue(
+            repository.insertNewSave(
+                io.github.xdanmo.dumpyard.data.ClipEntity(
+                    id = "youtube:FtsKeyword1",
+                    canonicalId = "youtube:FtsKeyword1",
+                    platform = "YOUTUBE",
+                    kind = "Short",
+                    normalizedUrl = "https://www.youtube.com/shorts/FtsKeyword1",
+                    intakeStatus = ClipIntakeStatus.READY.name,
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                    title = "React or Vue comparison",
+                    summary = "Why not to use both",
+                    tagsJson = "[]",
+                    mentionsJson = "[]",
+                ),
+            ),
+        )
+        assertTrue(repository.searchFtsIds("React OR Vue").contains("youtube:FtsKeyword1"))
+        assertTrue(repository.searchFtsIds("Why NOT").contains("youtube:FtsKeyword1"))
     }
 }

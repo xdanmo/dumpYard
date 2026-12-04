@@ -356,13 +356,17 @@ class SettingsViewModel(
     }
 
     fun clearCookies() {
-        preferences.clearCookies()
-        _uiState.update {
-            it.copy(
-                cookiesInput = "",
-                cookiesNotice = "Cookies cleared.",
-                cookiesIsError = false,
-            )
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                preferences.clearCookies()
+            }
+            _uiState.update {
+                it.copy(
+                    cookiesInput = "",
+                    cookiesNotice = "Cookies cleared.",
+                    cookiesIsError = false,
+                )
+            }
         }
     }
 

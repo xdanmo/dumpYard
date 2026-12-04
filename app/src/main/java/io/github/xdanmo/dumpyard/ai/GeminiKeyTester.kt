@@ -3,10 +3,8 @@ package io.github.xdanmo.dumpyard.ai
 import io.github.xdanmo.dumpyard.settings.AppPreferences
 import java.io.IOException
 import java.net.ConnectException
-import java.net.HttpURLConnection
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
@@ -24,18 +22,32 @@ sealed interface KeyTestResult {
     data class ServiceError(val statusCode: Int, val detail: String) : KeyTestResult
 }
 
-internal data class HttpOutcome(val statusCode: Int, val body: String)
-
 /** Verifies a Gemini API key with a minimal generateContent request and strict timeouts. */
 class GeminiKeyTester internal constructor(
     private val retryDelaysMs: List<Long> = listOf(1_000L, 2_000L),
-    private val sendRequest: (url: String, method: String, body: String?, apiKey: String) -> HttpOutcome,
+    private val transport: GeminiMediaTransport,
 ) {
     internal constructor(
-        sendRequest: (url: String, method: String, body: String?, apiKey: String) -> HttpOutcome,
-    ) : this(listOf(1_000L, 2_000L), sendRequest)
+        sendRequest: (url: String, method: String, body: String?, apiKey: String) -> TransportResponse,
+    ) : this(
+        retryDelaysMs = listOf(1_000L, 2_000L),
+        transport = object : GeminiMediaTransport {
+            override fun request(
+                url: String,
+                method: String,
+                body: String?,
+                headers: Map<String, String>,
+            ): TransportResponse = sendRequest(url, method, body, headers["x-goog-api-key"].orEmpty())
 
-    constructor() : this(listOf(1_000L, 2_000L), ::executeHttpRequest)
+            override fun uploadFileBytes(uploadUrl: String, file: java.io.File): TransportResponse =
+                TransportResponse(500, "{}")
+        },
+    )
+
+    constructor() : this(
+        retryDelaysMs = listOf(1_000L, 2_000L),
+        transport = HttpMediaTransport(connectTimeoutMs = CONNECT_TIMEOUT_MS, readTimeoutMs = READ_TIMEOUT_MS),
+    )
 
     suspend fun testKey(rawKey: String, model: String): KeyTestResult =
         withContext(Dispatchers.IO) {
@@ -68,29 +80,29 @@ class GeminiKeyTester internal constructor(
                     put("generationConfig", JSONObject().put("maxOutputTokens", 4))
                 }.toString()
 
-                val first = withTransientRetry(
+                val headers = buildMap {
+                    put("x-goog-api-key", key)
+                    put("Content-Type", "application/json; charset=UTF-8")
+                }
+                val outcome = withTransientRetry(
                     delaysMs = retryDelaysMs,
                     retryStatuses = setOf(500, 502, 504),
                 ) {
-                    val out = sendRequest(generateUrl, "POST", payload, key)
-                    TransportResponse(out.statusCode, out.body)
+                    transport.request(generateUrl, "POST", payload, headers)
                 }
-                val outcome = HttpOutcome(first.statusCode, first.body)
                 if (outcome.statusCode == 503) {
                     // Model capacity spikes (503) shouldn't block key setup; confirm key auth via models.list.
-                    val listResp = withTransientRetry(
+                    val listOutcome = withTransientRetry(
                         delaysMs = retryDelaysMs,
                         retryStatuses = setOf(500, 502, 504),
                     ) {
-                        val out = sendRequest(
+                        transport.request(
                             "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
                             "GET",
                             null,
-                            key,
+                            mapOf("x-goog-api-key" to key),
                         )
-                        TransportResponse(out.statusCode, out.body)
                     }
-                    val listOutcome = HttpOutcome(listResp.statusCode, listResp.body)
                     return@withContext if (listOutcome.statusCode in 200..299) {
                         KeyTestResult.Valid(
                             model = cleanModel,
@@ -127,36 +139,6 @@ class GeminiKeyTester internal constructor(
     companion object {
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 15_000
-
-        private fun executeHttpRequest(
-            url: String,
-            method: String,
-            body: String?,
-            apiKey: String,
-        ): HttpOutcome {
-            var conn: HttpURLConnection? = null
-            try {
-                conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = method
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    setRequestProperty("x-goog-api-key", apiKey)
-                    if (body != null) {
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    }
-                }
-                if (body != null) {
-                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                return HttpOutcome(code, text)
-            } finally {
-                conn?.disconnect()
-            }
-        }
     }
 }
 

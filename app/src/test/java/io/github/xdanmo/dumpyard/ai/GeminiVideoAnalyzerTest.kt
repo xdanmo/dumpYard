@@ -274,4 +274,22 @@ class GeminiVideoAnalyzerTest {
         assertEquals(DownloadErrorKind.GEMINI_QUOTA, (res as VideoAnalysisResult.Failure).errorKind)
         assertEquals(1, calls)
     }
+
+    @Test
+    fun `gemini 400 API_KEY_INVALID maps to GEMINI_AUTH without download fallback`(): Unit = runBlocking {
+        val transport = object : GeminiMediaTransport {
+            override fun request(url: String, method: String, body: String?, headers: Map<String, String>) =
+                TransportResponse(400, """{"error":{"code":400,"message":"API_KEY_INVALID: API key not valid."}}""")
+            override fun uploadFileBytes(uploadUrl: String, file: File) = TransportResponse(500, "{}")
+        }
+        val res = GeminiVideoAnalyzer(transport, backoffDelaysMs = listOf(1L)).analyzeYouTubeUrl(
+            "https://www.youtube.com/watch?v=abc12345678",
+            "AIzaSyTestKey1234",
+            "gemini-flash-latest",
+        )
+        assertTrue(res is VideoAnalysisResult.Failure)
+        val failure = res as VideoAnalysisResult.Failure
+        assertEquals(DownloadErrorKind.GEMINI_AUTH, failure.errorKind)
+        assertFalse(failure.canFallbackDownload)
+    }
 }

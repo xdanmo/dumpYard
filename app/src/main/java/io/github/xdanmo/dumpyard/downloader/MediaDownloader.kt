@@ -89,33 +89,41 @@ class YtDlpDownloader(
 
         // Sort by compact resolution (res:480 matches smallest edge on portrait Reels) and prefer muxed audio+video without throwing on codec-less single files.
         val targetTemplate = File(tempDir, "$safeName.%(ext)s").absolutePath
-        val response = withCookiesFile(cookiesContent) { cookieFile ->
-            val request = YoutubeDLRequest(url).apply {
-                addOption("--no-playlist")
-                addOption("--no-write-info-json")
-                addOption("--socket-timeout", "25")
-                addOption("--retries", "2")
-                addOption("--max-filesize", MAX_FILESIZE)
-                // Optional `<=?` passes when Instagram omits duration metadata while still enforcing <= 15m when present.
-                addOption("--match-filter", "duration <=? $MAX_DURATION_SEC")
-                addOption("-S", "res:480,ext:mp4:m4a")
-                addOption("-f", "bv*+ba[ext=m4a]/bv*+ba/b[acodec!=none]/b")
-                addOption("--merge-output-format", "mp4")
-                addOption("-o", targetTemplate)
-                cookieFile?.let { addOption("--cookies", it.absolutePath) }
+        var keepFile: File? = null
+        try {
+            val response = withCookiesFile(cookiesContent) { cookieFile ->
+                val request = YoutubeDLRequest(url).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-write-info-json")
+                    addOption("--socket-timeout", "25")
+                    addOption("--retries", "2")
+                    addOption("--max-filesize", MAX_FILESIZE)
+                    // Optional `<=?` passes when Instagram omits duration metadata while still enforcing <= 15m when present.
+                    addOption("--match-filter", "duration <=? $MAX_DURATION_SEC")
+                    addOption("-S", "res:480,ext:mp4:m4a")
+                    addOption("-f", "bv*+ba[ext=m4a]/bv*+ba/b[acodec!=none]/b")
+                    addOption("--merge-output-format", "mp4")
+                    addOption("-o", targetTemplate)
+                    cookieFile?.let { addOption("--cookies", it.absolutePath) }
+                }
+                YoutubeDL.getInstance().execute(request, safeName)
             }
-            YoutubeDL.getInstance().execute(request, safeName)
+            val downloaded = tempDir.listFiles { f -> f.isFile && f.name.startsWith("$safeName.") && f.length() > 0L }
+                ?.maxByOrNull { it.length() }
+                ?: throw IllegalStateException(
+                    listOf(response.err, response.out)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n")
+                        .trim()
+                        .ifEmpty { "Download completed without producing a video file." },
+                )
+            keepFile = downloaded
+            TempVideoDownload(filePath = downloaded.absolutePath, hasAudioTrack = hasAudioTrack(downloaded))
+        } finally {
+            if (keepFile == null) {
+                deleteStemFiles(tempDir, safeName)
+            }
         }
-        val downloaded = tempDir.listFiles { f -> f.isFile && f.name.startsWith("$safeName.") && f.length() > 0L }
-            ?.maxByOrNull { it.length() }
-            ?: throw IllegalStateException(
-                listOf(response.err, response.out)
-                    .filter { it.isNotBlank() }
-                    .joinToString("\n")
-                    .trim()
-                    .ifEmpty { "Download completed without producing a video file." },
-            )
-        TempVideoDownload(filePath = downloaded.absolutePath, hasAudioTrack = hasAudioTrack(downloaded))
     }
 
     override fun clearTempCache() {

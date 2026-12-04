@@ -41,8 +41,8 @@ interface ClipDao {
     )
     suspend fun listListRows(): List<ClipListRow>
 
-    @Query("SELECT * FROM clips ORDER BY createdAtMs DESC")
-    suspend fun listAll(): List<ClipEntity>
+    @Query("SELECT * FROM clips ORDER BY createdAtMs DESC, id ASC LIMIT :limit OFFSET :offset")
+    suspend fun listPaged(limit: Int, offset: Int): List<ClipEntity>
 
     @Query("SELECT id, tagsJson FROM clips")
     suspend fun listTagRows(): List<TagRow>

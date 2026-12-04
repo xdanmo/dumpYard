@@ -18,7 +18,7 @@ class GeminiKeyTesterTest {
         var called = false
         val tester = GeminiKeyTester { _, _, _, _ ->
             called = true
-            HttpOutcome(200, "{}")
+            TransportResponse(200, "{}")
         }
 
         assertTrue(tester.testKey("   ", "gemini-3.5-flash-lite") is KeyTestResult.InvalidKey)
@@ -51,9 +51,9 @@ class GeminiKeyTesterTest {
     fun `503 high demand falls back to models list to confirm key validity`() = runBlocking {
         val validKeyTester = GeminiKeyTester { url, _, _, _ ->
             if (url.contains(":generateContent")) {
-                HttpOutcome(503, """{"error":{"message":"This model is currently experiencing high demand."}}""")
+                TransportResponse(503, """{"error":{"message":"This model is currently experiencing high demand."}}""")
             } else {
-                HttpOutcome(200, """{"models":[]}""")
+                TransportResponse(200, """{"models":[]}""")
             }
         }
         val validResult = validKeyTester.testKey("AIzaSyValidKey1234", "gemini-flash-latest")
@@ -62,9 +62,9 @@ class GeminiKeyTesterTest {
 
         val badKeyTester = GeminiKeyTester { url, _, _, _ ->
             if (url.contains(":generateContent")) {
-                HttpOutcome(503, """{"error":{"message":"This model is currently experiencing high demand."}}""")
+                TransportResponse(503, """{"error":{"message":"This model is currently experiencing high demand."}}""")
             } else {
-                HttpOutcome(400, """{"error":{"message":"API key not valid."}}""")
+                TransportResponse(400, """{"error":{"message":"API key not valid."}}""")
             }
         }
         val badResult = badKeyTester.testKey("AIzaSyInvalidKey1234", "gemini-flash-latest")

@@ -390,6 +390,14 @@ class GeminiVideoAnalyzer internal constructor(
             )
             400, 404 -> {
                 val lowerDetail = detail.orEmpty().lowercase()
+                if (statusCode == 400 && ("api key" in lowerDetail || "api_key" in lowerDetail)) {
+                    return VideoAnalysisResult.Failure(
+                        errorKind = DownloadErrorKind.GEMINI_AUTH,
+                        message = "Gemini API key was rejected or expired. Update it in Settings.",
+                        retryActionLabel = "Settings",
+                        canFallbackDownload = false,
+                    )
+                }
                 val sizeOrDuration = "too large" in lowerDetail ||
                     "exceeds" in lowerDetail ||
                     "too long" in lowerDetail ||
@@ -398,7 +406,7 @@ class GeminiVideoAnalyzer internal constructor(
                     errorKind = if (allowDownloadFallbackOn4xx || sizeOrDuration) DownloadErrorKind.UNSUPPORTED else DownloadErrorKind.UNKNOWN,
                     message = if (sizeOrDuration) "This video exceeds Gemini's size or duration limit." else (detail ?: "Gemini could not inspect this video directly."),
                     retryActionLabel = "Retry now",
-                    canFallbackDownload = allowDownloadFallbackOn4xx && !sizeOrDuration && "api key" !in lowerDetail,
+                    canFallbackDownload = allowDownloadFallbackOn4xx && !sizeOrDuration,
                 )
             }
             503 -> VideoAnalysisResult.Failure(
@@ -629,7 +637,10 @@ private fun jsonStringArray(arr: JSONArray?): List<String> {
     return List(arr.length()) { idx -> arr.optString(idx).trim() }.filter { it.isNotEmpty() }
 }
 
-internal class HttpMediaTransport : GeminiMediaTransport {
+internal class HttpMediaTransport(
+    private val connectTimeoutMs: Int = 20_000,
+    private val readTimeoutMs: Int = 90_000,
+) : GeminiMediaTransport {
     override fun request(
         url: String,
         method: String,
@@ -638,8 +649,8 @@ internal class HttpMediaTransport : GeminiMediaTransport {
     ): TransportResponse {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
-            connectTimeout = 20_000
-            readTimeout = 90_000
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
             if (body != null) {
                 doOutput = true

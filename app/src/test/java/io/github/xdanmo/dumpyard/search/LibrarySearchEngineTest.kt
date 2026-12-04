@@ -10,8 +10,11 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class LibrarySearchEngineTest {
     @Test
@@ -37,6 +40,13 @@ class LibrarySearchEngineTest {
         val parsed = parseEmbeddingValues("""{"embedding":{"values":[3.0,4.0,0.0]}}""")
         assertNotNull(parsed)
         assertArrayEquals(floatArrayOf(0.6f, 0.8f, 0f), parsed!!, 0.0001f)
+
+        val nanBlob = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .putFloat(1f).putFloat(Float.NaN).putFloat(0f).array()
+        assertNull(nanBlob.toFloatArray())
+        val infBlob = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .putFloat(1f).putFloat(Float.POSITIVE_INFINITY).putFloat(0f).array()
+        assertNull(infBlob.toFloatArray())
     }
 
     @Test

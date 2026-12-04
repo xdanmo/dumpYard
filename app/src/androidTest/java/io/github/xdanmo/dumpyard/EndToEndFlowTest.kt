@@ -29,7 +29,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.xdanmo.dumpyard.ai.GeminiKeyTester
 import io.github.xdanmo.dumpyard.ai.GeminiVideoAnalysis
-import io.github.xdanmo.dumpyard.ai.HttpOutcome
+import io.github.xdanmo.dumpyard.ai.TransportResponse
 import io.github.xdanmo.dumpyard.ai.VideoAnalysisResult
 import io.github.xdanmo.dumpyard.ai.VideoAnalyzer
 import io.github.xdanmo.dumpyard.data.ClipEntity
@@ -134,9 +134,9 @@ class EndToEndFlowTest {
     fun setupRejectsEmptyAndMalformedKeysAndAcceptsVerifiedKey() {
         val mockTester = GeminiKeyTester { _, _, _, key ->
             if (key == "AIzaSyValidE2EKey9fK2") {
-                HttpOutcome(200, """{"candidates":[]}""")
+                TransportResponse(200, """{"candidates":[]}""")
             } else {
-                HttpOutcome(401, """{"error":{"message":"Unauthorized key"}}""")
+                TransportResponse(401, """{"error":{"message":"Unauthorized key"}}""")
             }
         }
         val setupVm = SetupViewModel(preferences, mockTester)
@@ -194,7 +194,7 @@ class EndToEndFlowTest {
     fun settingsSavedKeyTestAndStaleBannerClearWorks() {
         preferences.saveApiKey("AIzaSyFirstKey0001")
         val mockTester = GeminiKeyTester { _, _, _, key ->
-            if (key == "AIzaSyFirstKey0001") HttpOutcome(200, "{}") else HttpOutcome(401, "{}")
+            if (key == "AIzaSyFirstKey0001") TransportResponse(200, "{}") else TransportResponse(401, "{}")
         }
         val settingsVm = SettingsViewModel(preferences, mockTester)
 

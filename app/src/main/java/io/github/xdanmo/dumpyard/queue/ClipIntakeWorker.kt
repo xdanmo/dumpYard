@@ -183,24 +183,12 @@ class ClipIntakeWorker(
             onNotifyComplete: () -> Unit,
             onNotifyAttention: (Int) -> Unit,
         ): Result = try {
-            intakeManager.clearTempMediaCache()
             withTimeout(JOB_TIMEOUT_MS) {
                 when (val outcome = intakeManager.processClip(clipId, onUpdateStage)) {
-                    ProcessOutcome.Done -> {
-                        if (!intakeManager.hasActiveQueuedJobs()) {
-                            val failed = intakeManager.failedCount()
-                            if (failed > 0) {
-                                onNotifyAttention(failed)
-                            } else {
-                                onNotifyComplete()
-                            }
-                        }
-                        Result.success()
-                    }
-                    is ProcessOutcome.Permanent -> {
-                        if (!intakeManager.hasActiveQueuedJobs()) {
-                            onNotifyAttention(intakeManager.failedCount().coerceAtLeast(1))
-                        }
+                    ProcessOutcome.Done,
+                    is ProcessOutcome.Permanent,
+                    -> {
+                        intakeManager.notifyOutcomeIfIdle(outcome, onNotifyComplete, onNotifyAttention)
                         Result.success()
                     }
                     is ProcessOutcome.RetryLater -> {
@@ -256,7 +244,8 @@ class ClipIntakeWorker(
             nm.createNotificationChannel(attention)
         }
 
-        private fun notifyBatchComplete(context: Context) {
+        internal fun notifyBatchComplete(context: Context) {
+            ensureNotificationChannels(context)
             if (!canPostNotifications(context)) return
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             val pending = PendingIntent.getActivity(
@@ -275,7 +264,8 @@ class ClipIntakeWorker(
             nm.notify(DONE_NOTIF_ID, notification)
         }
 
-        private fun notifyNeedsAttention(context: Context, failedCount: Int) {
+        internal fun notifyNeedsAttention(context: Context, failedCount: Int) {
+            ensureNotificationChannels(context)
             if (!canPostNotifications(context) || failedCount <= 0) return
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             val intent = Intent(context, MainActivity::class.java).apply {

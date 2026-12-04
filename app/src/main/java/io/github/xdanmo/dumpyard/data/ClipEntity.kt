@@ -271,7 +271,13 @@ fun FloatArray.toBlob(): ByteArray {
 fun ByteArray?.toFloatArray(): FloatArray? {
     if (this == null || isEmpty() || size % 4 != 0) return null
     val buf = ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN)
-    return FloatArray(size / 4) { buf.getFloat() }
+    val out = FloatArray(size / 4)
+    for (i in out.indices) {
+        val v = buf.getFloat()
+        if (!v.isFinite()) return null
+        out[i] = v
+    }
+    return out
 }
 
 internal fun encodeStringList(items: List<String>): String = JSONArray(items).toString()

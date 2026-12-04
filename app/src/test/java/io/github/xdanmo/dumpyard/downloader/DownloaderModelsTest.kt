@@ -2,6 +2,7 @@ package io.github.xdanmo.dumpyard.downloader
 
 import io.github.xdanmo.dumpyard.data.DownloadErrorKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -68,5 +69,12 @@ class DownloaderModelsTest {
 
         val igImagePost = classifyDownloadError("ERROR: [Instagram] Abc: There is no video in this post", isOnline = true)
         assertEquals(DownloadErrorKind.UNSUPPORTED, igImagePost.kind)
+
+        val secretScrubbed = classifyDownloadError(
+            "Unexpected error using https://example.com/v?token=secret999 and AIzaSyLeakKey1234567",
+            isOnline = true,
+        )
+        assertFalse(secretScrubbed.message.contains("secret999"))
+        assertFalse(secretScrubbed.message.contains("AIzaSyLeakKey1234567"))
     }
 }
