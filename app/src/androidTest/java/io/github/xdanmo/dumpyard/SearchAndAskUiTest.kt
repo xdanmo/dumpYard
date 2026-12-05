@@ -8,7 +8,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -43,6 +47,7 @@ import io.github.xdanmo.dumpyard.search.SearchState
 import io.github.xdanmo.dumpyard.settings.AppPreferences
 import io.github.xdanmo.dumpyard.settings.KeyVault
 import io.github.xdanmo.dumpyard.ui.ask.AskScreen
+import io.github.xdanmo.dumpyard.ui.home.ClipDetailModalSheet
 import io.github.xdanmo.dumpyard.ui.home.HomeScreen
 import io.github.xdanmo.dumpyard.ui.theme.DumpYardTheme
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +58,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -362,5 +368,49 @@ class SearchAndAskUiTest {
         assertEquals(2, capturedHistories.size)
         assertEquals(listOf(ChatHistoryMessage("launcher", "Done: launcher")), capturedHistories[1])
         assertEquals(listOf("c1", "c2"), capturedContexts[1])
+    }
+
+    @Test
+    fun detailSheetFastScrollMovesContentWithoutCollapsing() {
+        val longSnippet = (1..45).joinToString("\n") { "Detail line $it with extra text to force scrolling" }
+        val tallClip = SavedClip(
+            id = "tall-scroll-test",
+            title = "Tall Scrollable Clip",
+            snippet = longSnippet,
+            intakeStatus = ClipIntakeStatus.READY,
+            kind = ClipKind.Reel,
+            timeLabel = "today",
+        )
+        var dismissed = false
+        rule.setContent {
+            DumpYardTheme {
+                ClipDetailModalSheet(
+                    clip = tallClip,
+                    onDismiss = { dismissed = true },
+                    onAskAbout = {},
+                )
+            }
+        }
+
+        rule.onNodeWithText("Tall Scrollable Clip").assertIsDisplayed()
+        val bodyNode = rule.onNodeWithText("Detail line 1 ", substring = true)
+        bodyNode.performTouchInput { swipeUp(durationMillis = 50) }
+        bodyNode.performTouchInput { swipeUp(durationMillis = 50) }
+        rule.waitForIdle()
+        assertFalse("Fast upward scroll must not dismiss detail sheet", dismissed)
+
+        val askButton = rule.onNodeWithText("Ask AI about this")
+        askButton.performScrollTo()
+        askButton.assertIsDisplayed()
+
+        // Fast downward swipe at/past the top of content must not collapse the sheet
+        askButton.performTouchInput { swipeDown(durationMillis = 50) }
+        rule.waitForIdle()
+        val header = rule.onNodeWithText("Tall Scrollable Clip")
+        header.performScrollTo()
+        header.performTouchInput { swipeDown(durationMillis = 50) }
+        rule.waitForIdle()
+        assertFalse("Fast downward scroll must not dismiss detail sheet", dismissed)
+        header.assertIsDisplayed()
     }
 }

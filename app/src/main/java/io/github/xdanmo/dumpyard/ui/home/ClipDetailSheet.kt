@@ -38,8 +38,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -65,6 +70,20 @@ import io.github.xdanmo.dumpyard.ui.theme.Negative
 import io.github.xdanmo.dumpyard.ui.theme.TextMuted
 import io.github.xdanmo.dumpyard.ui.theme.TextPrimary
 import io.github.xdanmo.dumpyard.ui.theme.TextSecondary
+
+// Absorb unconsumed vertical scroll/fling inside sheet content so fast scrolling does not collapse or bounce the sheet.
+private val BlockSheetScrollConnection = object : NestedScrollConnection {
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset = Offset(0f, available.y)
+
+    override suspend fun onPostFling(
+        consumed: Velocity,
+        available: Velocity,
+    ): Velocity = Velocity(0f, available.y)
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -108,7 +127,8 @@ internal fun ClipDetailModalSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxContentHeight)
-                    .verticalScroll(rememberScrollState())
+                    .nestedScroll(BlockSheetScrollConnection)
+                    .verticalScroll(rememberScrollState(), overscrollEffect = null)
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 28.dp),
@@ -410,7 +430,8 @@ private fun ClipEditContent(
             .fillMaxWidth()
             .heightIn(max = maxHeight)
             .imePadding()
-            .verticalScroll(rememberScrollState())
+            .nestedScroll(BlockSheetScrollConnection)
+            .verticalScroll(rememberScrollState(), overscrollEffect = null)
             .navigationBarsPadding()
             .padding(horizontal = 12.dp)
             .padding(bottom = 28.dp),
