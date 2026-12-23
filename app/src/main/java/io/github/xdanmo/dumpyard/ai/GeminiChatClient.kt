@@ -126,7 +126,19 @@ class GeminiChatClient internal constructor(
             throw ce
         } catch (io: IOException) {
             AppDiagnostics.logError("ChatStreamNet", io, apiKey)
-            ChatClientResult.Failure(ChatFailureReason.NETWORK)
+            val partialRaw = accumulated.toString().trim()
+            val partialDisplay = sanitizeChatDisplay(partialRaw, isStreaming = false)
+            if (partialDisplay.isNotEmpty()) {
+                ChatClientResult.Success(
+                    RagChatReply(
+                        answer = "$partialDisplay\n\n(Response interrupted — connection lost.)",
+                        citedClipIds = extractCitedClips(partialRaw, retrievedClips).map { it.id },
+                        followUpSuggestions = emptyList(),
+                    ),
+                )
+            } else {
+                ChatClientResult.Failure(ChatFailureReason.NETWORK)
+            }
         } catch (t: Throwable) {
             AppDiagnostics.logError("ChatStream", t, apiKey)
             ChatClientResult.Failure(ChatFailureReason.PARSE)
@@ -177,6 +189,8 @@ private fun buildClipsContextJson(retrievedClips: List<SavedClip>): JSONArray = 
             JSONObject().apply {
                 put("clip_number", index + 1)
                 put("id", clip.id)
+                put("kind", clip.kind.label)
+                put("saved", sanitizePromptField(clip.timeLabel, 40))
                 put("title", sanitizePromptField(clip.title, 300))
                 put("description", sanitizePromptField(clip.snippet, 1_500))
                 put("mentioned_items", JSONArray(clip.mentions.take(50).map { sanitizePromptField(it, 300) }))
@@ -246,11 +260,11 @@ internal fun buildStreamingChatPayload(
     }.toString()
 }
 
-private val SOURCES_LINE_CAPTURE_REGEX = Regex("""(?:^|\r?\n)[ \t]*SOURCES[ \t]*:[ \t]*([^\n]*)""")
+private val SOURCES_LINE_CAPTURE_REGEX = Regex("""(?:^|\r?\n)[ \t]*(?:\*{1,2}|#{1,6}[ \t]*)?SOURCES(?:\*{1,2})?[ \t]*:[ \t]*([^\n]*)""")
 private val SOURCES_INLINE_CAPTURE_REGEX = Regex("""(?i)(?:^|\r?\n|[ \t]+)sources[ \t]*:[ \t]*(none|#?\d+(?:[ \t]*,[ \t]*#?\d+)*)[ \t]*\z""")
-private val SOURCES_TRAILER_LINE_REGEX = Regex("""(?:^|(?:\r?\n)+)[ \t]*SOURCES[ \t]*:[^\n]*(?:\r?\n[ \t]*)*\z""")
+private val SOURCES_TRAILER_LINE_REGEX = Regex("""(?:^|(?:\r?\n)+)[ \t]*(?:\*{1,2}|#{1,6}[ \t]*)?SOURCES(?:\*{1,2})?[ \t]*:[^\n]*(?:\r?\n[ \t]*)*\z""")
 private val SOURCES_TRAILING_VALUES_REGEX = Regex("""(?i)(?:^|(?:\r?\n)+|[ \t]+)sources[ \t]*:[ \t]*(?:none|#?\d+(?:[ \t]*,[ \t]*#?\d+)*)[ \t]*\z""")
-private val STREAMING_SOURCES_PREFIX_REGEX = Regex("""(?:^|(?:\r?\n)+|[ \t]+)(?:S|SO|SOU|SOUR|SOURC|SOURCE|SOURCES|SOURCES:[ \t]*)\z""")
+private val STREAMING_SOURCES_PREFIX_REGEX = Regex("""(?:^|(?:\r?\n)+|[ \t]+)(?:\*{1,2})?(?:S|SO|SOU|SOUR|SOURC|SOURCE|SOURCES(?:\*{1,2})?(?::[ \t]*)?)\z""")
 private val STREAMING_BRACKET_TAIL_REGEX = Regex("""\[(?:#\d*(?:[ \t]*,[ \t]*#?\d*)*)?\z""")
 private val BRACKET_CITATION_REGEX = Regex("""\[[^\]]*#\d+[^\]]*]""")
 private val PAREN_CITATION_REGEX = Regex("""\(\s*#\d+(?:(?:\s*,\s*|\s+and\s+)#\d+)*\s*\)""")

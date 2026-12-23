@@ -83,13 +83,20 @@ class AskSessionController(
         }
     }
 
-    fun submit(question: String, clips: List<SavedClip>) {
+    fun submit(
+        question: String,
+        clips: List<SavedClip>,
+        pinnedClips: List<SavedClip> = emptyList(),
+    ) {
         val clean = question.trim()
         val current = _state.value
         if (clean.isEmpty() || current.isThinking) return
         initialConsumed = true
         val clipsById = clips.associateBy { it.id }
-        val contextClips = current.turns.lastOrNull()?.citedClipIds.orEmpty().mapNotNull { clipsById[it] }
+        val lastCitedIds = current.turns.asReversed()
+            .firstNotNullOfOrNull { t -> t.citedClipIds.takeIf { it.isNotEmpty() } }
+            .orEmpty()
+        val contextClips = (pinnedClips + lastCitedIds.mapNotNull { clipsById[it] }).distinctBy { it.id }
         val history = current.turns.takeLast(6).map { ChatHistoryMessage(it.prompt, it.answer) }
 
         _state.update {
@@ -124,6 +131,32 @@ class AskSessionController(
                     streamingAnswer = "",
                 )
             }
+        }
+    }
+
+    fun cancelActive() {
+        activeJob?.cancel()
+        activeJob = null
+        _state.update { current ->
+            if (!current.isThinking) return@update current
+            val partial = current.streamingAnswer.trim()
+            val prompt = current.streamingPrompt
+            val turns = if (partial.isNotEmpty() && !prompt.isNullOrBlank()) {
+                current.turns + AskTurn(
+                    prompt = prompt,
+                    answer = "$partial\n\n(Stopped)",
+                    citedClipIds = emptyList(),
+                    usedGemini = true,
+                )
+            } else {
+                current.turns
+            }
+            current.copy(
+                turns = turns,
+                isThinking = false,
+                streamingPrompt = null,
+                streamingAnswer = "",
+            )
         }
     }
 }

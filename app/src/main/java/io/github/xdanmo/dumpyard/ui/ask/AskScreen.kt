@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xdanmo.dumpyard.ai.ChatHistoryMessage
 import io.github.xdanmo.dumpyard.data.ClipEditDraft
+import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
 import io.github.xdanmo.dumpyard.library.AskSessionController
 import io.github.xdanmo.dumpyard.library.SavedClip
 import io.github.xdanmo.dumpyard.search.AskAnswerResult
@@ -124,7 +126,7 @@ fun AskScreen(
     val clipsById = remember(clips) { clips.associateBy { it.id } }
     val starterPrompts = remember(clips) {
         clips.asSequence()
-            .filter { !it.isAnalyzing && it.title.isNotBlank() }
+            .filter { it.intakeStatus == ClipIntakeStatus.READY && it.title.isNotBlank() }
             .take(3)
             .map { it.title }
             .toList()
@@ -289,11 +291,13 @@ fun AskScreen(
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = turn.answer,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary,
-                            )
+                            SelectionContainer {
+                                Text(
+                                    text = turn.answer,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                            }
                             Text(
                                 text = when {
                                     turn.usedGemini -> "Grounded in saved library · Gemini"
@@ -427,8 +431,9 @@ fun AskScreen(
                     onValueChange = { composerText = it },
                     modifier = Modifier
                         .weight(1f)
+                        .padding(vertical = 10.dp)
                         .semantics { contentDescription = "Question input" },
-                    singleLine = true,
+                    maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
                         onSend = {
@@ -456,27 +461,50 @@ fun AskScreen(
                     },
                 )
                 val canSend = composerText.isNotBlank() && !state.isThinking
-                Surface(
-                    onClick = {
-                        val sent = composerText
-                        composerText = ""
-                        submitQuestion(sent)
-                    },
-                    enabled = canSend,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .semantics {
-                            contentDescription = "Send question"
-                            role = Role.Button
+                if (state.isThinking) {
+                    Surface(
+                        onClick = activeController::cancelActive,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .semantics {
+                                contentDescription = "Stop generating"
+                                role = Role.Button
+                            },
+                        shape = RoundedCornerShape(10.dp),
+                        color = BgCard,
+                        border = BorderStroke(1.dp, HairlineStrong),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AppIcon(
+                                kind = AppIconKind.Close,
+                                tint = TextPrimary,
+                                size = 16.dp,
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        onClick = {
+                            val sent = composerText
+                            composerText = ""
+                            submitQuestion(sent)
                         },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (canSend) Accent else BgCard,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        AppIcon(
-                            kind = AppIconKind.ArrowForward,
-                            tint = if (canSend) OnAccent else TextMuted,
-                        )
+                        enabled = canSend,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .semantics {
+                                contentDescription = "Send question"
+                                role = Role.Button
+                            },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (canSend) Accent else BgCard,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AppIcon(
+                                kind = AppIconKind.ArrowForward,
+                                tint = if (canSend) OnAccent else TextMuted,
+                            )
+                        }
                     }
                 }
             }
@@ -495,7 +523,7 @@ fun AskScreen(
             onDismiss = { inspectingClipId = null },
             onAskAbout = {
                 inspectingClipId = null
-                submitQuestion(clip.title)
+                activeController.submit(clip.title, clips, pinnedClips = listOf(clip))
             },
             onRetry = if (clip.canRetry) {
                 { onRetryClip(clip.id) }

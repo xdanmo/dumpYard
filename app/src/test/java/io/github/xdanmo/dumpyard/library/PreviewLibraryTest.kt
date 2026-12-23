@@ -121,6 +121,15 @@ class PreviewLibraryTest {
         val (missingReply, missingSource) = answerFromLibrary(TEST_PREVIEW_CLIPS, "quantum physics")
         assertNull(missingSource)
         assertTrue(missingReply.contains("No saved clip matched"))
+
+        // Unmatched named topic in a follow-up must not return previous clip's link.
+        val (wrongTopicReply, wrongTopicSource) = answerFromLibrary(
+            TEST_PREVIEW_CLIPS,
+            "give me the link for raycast",
+            contextClips = listOfNotNull(source),
+        )
+        assertNull(wrongTopicSource)
+        assertTrue(wrongTopicReply.contains("No saved clip matched"))
     }
 
     @Test
@@ -132,6 +141,9 @@ class PreviewLibraryTest {
             seenHistories += history
             seenContextIds += contextClips.map { it.id }
             onDelta("Streaming $question")
+            if (question == "slow stream") {
+                delay(5_000)
+            }
             AskAnswerResult(
                 answer = "Answer: $question",
                 citedClips = if (history.isEmpty()) TEST_PREVIEW_CLIPS.filter { !it.isAnalyzing }.take(2) else emptyList(),
@@ -152,6 +164,18 @@ class PreviewLibraryTest {
         assertEquals(2, controller.state.value.turns.size)
         assertEquals(listOf(ChatHistoryMessage("first prompt", "Answer: first prompt")), seenHistories[1])
         assertEquals(clips.take(2).map { it.id }, seenContextIds[1])
+
+        // Turn 2 had 0 citations, so Turn 3 must still inherit Turn 1's non-empty cited clips.
+        controller.submit("third turn", clips)
+        delay(20)
+        assertEquals(clips.take(2).map { it.id }, seenContextIds[2])
+
+        // cancelActive stops streaming and keeps partial output.
+        controller.submit("slow stream", clips)
+        assertTrue(controller.state.value.isThinking)
+        controller.cancelActive()
+        assertFalse(controller.state.value.isThinking)
+        assertTrue(controller.state.value.turns.last().answer.contains("(Stopped)"))
 
         controller.reset()
         assertTrue(controller.state.value.turns.isEmpty())

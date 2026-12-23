@@ -307,6 +307,34 @@ class SearchAndAskUiTest {
         assertTrue(okRes.usedGemini)
         assertTrue(seenRetrievedIds.containsAll(listOf("ctx1", "ctx2")))
         assertEquals(5, seenRetrievedIds.size)
+
+        // Broad overview prompt falls back to recent clips instead of short-circuiting.
+        val overviewRes = engine.askQuestion(clips, "summarize what I saved recently")
+        assertTrue(overviewRes.usedGemini)
+        assertTrue(seenRetrievedIds.isNotEmpty())
+
+        // Natural-language question retrieves FTS matches across OR content terms even with filler words.
+        repository.insertNewSave(
+            ClipEntity(
+                id = "youtube:FtsOr111111",
+                canonicalId = "youtube:FtsOr111111",
+                platform = "YOUTUBE",
+                kind = "Short",
+                normalizedUrl = "https://www.youtube.com/shorts/FtsOr111111",
+                intakeStatus = ClipIntakeStatus.READY.name,
+                createdAtMs = 500L,
+                updatedAtMs = 500L,
+                title = "Sourdough Hydration",
+                summary = "Bread baking ratio",
+                tagsJson = "[\"baking\"]",
+                mentionsJson = "[]",
+                searchDocument = "Sourdough Hydration\nBread baking ratio\nbaking",
+            ),
+        )
+        val ftsOrClips = repository.listAllClips()
+        val ftsNaturalRes = engine.askQuestion(ftsOrClips, "what clips did I save about sourdough or productivity?")
+        assertTrue(ftsNaturalRes.usedGemini)
+        assertTrue("youtube:FtsOr111111" in seenRetrievedIds)
     }
 
     @Test
@@ -479,5 +507,50 @@ class SearchAndAskUiTest {
         assertTrue(clearedQueries.lastOrNull() == "")
         // Keep vm referenced so compile covers searchFlow limit fix cleanly
         assertEquals(SearchState.Idle, vm.searchState.value)
+    }
+
+    @Test
+    fun askScreenHidesFailedStarterPromptsAndSupportsStopGenerating() {
+        val failedClip = SavedClip(
+            id = "fail1",
+            title = "Saved Reel",
+            snippet = null,
+            intakeStatus = ClipIntakeStatus.FAILED,
+            kind = ClipKind.Reel,
+            timeLabel = "today",
+        )
+        val readyClip = SavedClip(
+            id = "ready1",
+            title = "Ready Espresso Guide",
+            snippet = "Dial in 1:2 ratio",
+            intakeStatus = ClipIntakeStatus.READY,
+            kind = ClipKind.Short,
+            timeLabel = "today",
+        )
+        val controller = AskSessionController(indexScope) { _, _, _, _, onDelta ->
+            onDelta("Streaming partial reply")
+            delay(5_000)
+            AskAnswerResult("Finished", emptyList(), emptyList(), usedGemini = true)
+        }
+        rule.setContent {
+            DumpYardTheme {
+                AskScreen(
+                    clips = listOf(failedClip, readyClip),
+                    initialPrompt = null,
+                    onBack = {},
+                    askController = controller,
+                )
+            }
+        }
+        rule.onNodeWithText("Saved Reel").assertDoesNotExist()
+        rule.onNodeWithText("Ready Espresso Guide").assertIsDisplayed()
+
+        rule.onNodeWithText("Ready Espresso Guide").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("Streaming partial reply").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithContentDescription("Stop generating").performClick()
+        rule.waitUntil(3000) { !controller.state.value.isThinking }
+        assertTrue(controller.state.value.turns.last().answer.contains("(Stopped)"))
     }
 }

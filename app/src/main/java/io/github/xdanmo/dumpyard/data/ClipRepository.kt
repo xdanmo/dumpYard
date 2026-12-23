@@ -67,14 +67,15 @@ class ClipRepository(
         limit: Int = 20,
     ): List<EmbedWorkRow> = dao.findMissingEmbeddings(model, dim, limit)
 
-    suspend fun searchFtsIds(rawQuery: String): List<String> {
+    suspend fun searchFtsIds(rawQuery: String, matchAny: Boolean = false): List<String> {
         val tokens = rawQuery.trim()
             .lowercase(Locale.US)
             .split(Regex("[^\\p{L}\\p{N}_]+"))
             .map { it.trim() }
             .filter { it.length >= 2 }
         if (tokens.isEmpty()) return emptyList()
-        val ftsQuery = tokens.joinToString(" ") { "${it}*" }
+        val sep = if (matchAny && tokens.size > 1) " OR " else " "
+        val ftsQuery = tokens.joinToString(sep) { "${it}*" }
         return runCatchingCancellable { dao.searchFtsIds(ftsQuery) }
             .onFailure { AppDiagnostics.logError("SearchFts", it) }
             .getOrDefault(emptyList())

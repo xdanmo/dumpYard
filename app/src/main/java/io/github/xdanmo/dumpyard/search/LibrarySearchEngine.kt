@@ -5,9 +5,11 @@ import io.github.xdanmo.dumpyard.ai.ChatFailureReason
 import io.github.xdanmo.dumpyard.ai.ChatHistoryMessage
 import io.github.xdanmo.dumpyard.ai.LibraryChatClient
 import io.github.xdanmo.dumpyard.ai.TextEmbedder
+import io.github.xdanmo.dumpyard.data.ClipIntakeStatus
 import io.github.xdanmo.dumpyard.data.ClipRepository
 import io.github.xdanmo.dumpyard.library.SavedClip
 import io.github.xdanmo.dumpyard.library.answerFromLibrary
+import io.github.xdanmo.dumpyard.library.extractContentQuery
 import io.github.xdanmo.dumpyard.queue.NetworkStatusProvider
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.settings.AppPreferences
@@ -45,8 +47,11 @@ class LibrarySearchEngine(
         clips: List<SavedClip>,
         rawQuery: String,
         limit: Int = DEFAULT_SEARCH_LIMIT,
+        keywordQuery: String = rawQuery,
+        ftsMatchAny: Boolean = false,
     ): Flow<SearchState> = flow {
         val query = rawQuery.trim()
+        val cleanKeywordQuery = keywordQuery.trim().ifEmpty { query }
         if (query.isEmpty()) {
             emit(SearchState.Idle)
             return@flow
@@ -54,16 +59,16 @@ class LibrarySearchEngine(
         val searchable = clips.filterNot { it.isAnalyzing }
         val byId = searchable.associateBy { it.id }
 
-        val keywordScored = scoreAndFilterKeywordMatches(searchable, query)
+        val keywordScored = scoreAndFilterKeywordMatches(searchable, cleanKeywordQuery)
         val exactIds = keywordScored.map { it.match.clip.id }
         val strongExactIds = keywordScored
             .filter { it.match.matchedInTitle || it.match.subline.startsWith("Mentioned:") }
             .map { it.match.clip.id }
             .toSet()
 
-        val rawFtsIds = repository.searchFtsIds(query)
+        val rawFtsIds = repository.searchFtsIds(cleanKeywordQuery, matchAny = ftsMatchAny)
         val ftsCandidateClips = rawFtsIds.mapNotNull { byId[it] }
-        val rankedFtsIds = scoreAndFilterKeywordMatches(ftsCandidateClips, query)
+        val rankedFtsIds = scoreAndFilterKeywordMatches(ftsCandidateClips, cleanKeywordQuery)
             .map { it.match.clip.id }
             .ifEmpty { rawFtsIds }
 
@@ -103,12 +108,14 @@ class LibrarySearchEngine(
         clips: List<SavedClip>,
         rawQuery: String,
         limit: Int = DEFAULT_SEARCH_LIMIT,
+        keywordQuery: String = rawQuery,
+        ftsMatchAny: Boolean = false,
     ): List<SavedClip> {
         val query = rawQuery.trim()
         val searchable = clips.filterNot { it.isAnalyzing }
         if (query.isEmpty()) return searchable.take(limit)
 
-        val state = searchFlow(searchable, query, limit).last()
+        val state = searchFlow(searchable, query, limit, keywordQuery, ftsMatchAny).last()
         val orderedIds = (state as? SearchState.Results)?.orderedIds.orEmpty()
         val byId = searchable.associateBy { it.id }
         return orderedIds.mapNotNull { byId[it] }
@@ -132,7 +139,23 @@ class LibrarySearchEngine(
         }
 
         val maxRagClips = preferences.askContextLimit.value
-        val freshHits = hybridSearch(clips, cleanQuestion, limit = maxRagClips)
+        val contentQuery = extractContentQuery(cleanQuestion)
+        val freshHits = if (contentQuery.isEmpty()) {
+            // Broad overview prompts ("summarize what I saved") fall back to recent completed clips.
+            clips.filter {
+                !it.isAnalyzing &&
+                    it.intakeStatus != ClipIntakeStatus.FAILED &&
+                    it.intakeStatus != ClipIntakeStatus.WAITING_QUOTA
+            }.take(maxRagClips)
+        } else {
+            hybridSearch(
+                clips = clips,
+                rawQuery = cleanQuestion,
+                limit = maxRagClips,
+                keywordQuery = contentQuery,
+                ftsMatchAny = true,
+            )
+        }
         val missingContext = contextClips.filter { ctx -> !ctx.isAnalyzing && freshHits.none { it.id == ctx.id } }
         val freshLimit = if (missingContext.isEmpty()) {
             maxRagClips

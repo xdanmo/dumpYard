@@ -165,5 +165,48 @@ class GeminiChatClientTest {
             "See https://example.com/__path__/ for important info.",
             sanitizeChatDisplay("See https://example.com/__path__/ for __important__ info.", isStreaming = false),
         )
+        assertEquals("Try Raycast.", sanitizeChatDisplay("Try **Raycast**.\n**SOURCES:** 1, 2", isStreaming = false))
+        assertEquals(
+            listOf("youtube:C1111111111", "youtube:C2222222222"),
+            extractCitedClips("Try **Raycast**.\n**SOURCES:** 1, 2", listOf(clip1, clip2)).map { it.id },
+        )
+
+        val payloadText = org.json.JSONObject(buildStreamingChatPayload("what kind?", listOf(clip1)))
+            .getJSONArray("contents")
+            .getJSONObject(0)
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+        assertTrue(payloadText.contains("\"kind\":\"Short\""))
+        assertTrue(payloadText.contains("\"saved\":\"today\""))
+
+        // Mid-stream IO failure keeps already-streamed content instead of dropping to local fallback.
+        val interruptedClient = GeminiChatClient(
+            object : GeminiMediaTransport {
+                override fun request(url: String, method: String, body: String?, headers: Map<String, String>) =
+                    TransportResponse(500, "{}")
+                override fun uploadFileBytes(uploadUrl: String, file: File) = TransportResponse(500, "{}")
+                override suspend fun streamRequest(
+                    url: String,
+                    body: String,
+                    headers: Map<String, String>,
+                    onLine: suspend (String) -> Unit,
+                ): TransportResponse {
+                    onLine("""data: {"candidates":[{"content":{"parts":[{"text":"Partial answer from Raycast [#1]"}]}}]}""")
+                    throw IOException("socket reset mid-stream")
+                }
+            },
+        )
+        val interruptedRes = interruptedClient.answerQuestion(
+            question = "tools?",
+            retrievedClips = listOf(clip1),
+            historyTurns = emptyList(),
+            apiKey = "AIzaSyTestKey123456",
+            model = "gemini-flash-latest",
+            onDelta = null,
+        ) as ChatClientResult.Success
+        assertTrue(interruptedRes.reply.answer.startsWith("Partial answer from Raycast"))
+        assertTrue(interruptedRes.reply.answer.contains("connection lost"))
+        assertEquals(listOf("youtube:C1111111111"), interruptedRes.reply.citedClipIds)
     }
 }

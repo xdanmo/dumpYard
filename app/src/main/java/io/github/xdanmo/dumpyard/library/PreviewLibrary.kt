@@ -76,10 +76,15 @@ fun searchClips(clips: List<SavedClip>, query: String): List<SearchMatch> =
     scoreAndFilterKeywordMatches(clips, query).map { it.match }
 
 private val STOP_WORDS = setOf(
-    "the", "and", "for", "that", "this", "with", "what", "was", "show",
-    "from", "into", "about", "you", "your", "have", "are", "can", "how",
-    "why", "did", "link", "links", "which", "is", "in", "on", "to", "of",
-    "it", "those", "these",
+    "the", "and", "or", "for", "that", "this", "with", "what", "was", "were",
+    "show", "tell", "give", "find", "list", "summarize", "explain", "describe",
+    "from", "into", "about", "you", "your", "me", "my", "we", "our", "they",
+    "have", "has", "had", "are", "can", "could", "would", "should", "will",
+    "how", "why", "who", "when", "where", "which", "is", "in", "on", "at",
+    "to", "of", "it", "its", "those", "these", "there", "here", "any", "all",
+    "some", "more", "else", "please", "did", "do", "does", "link", "links",
+    "video", "videos", "reel", "reels", "short", "shorts", "clip", "clips",
+    "saved", "save", "library", "dumpyard", "recent", "recently", "everything",
 )
 
 private val FOLLOW_UP_TERMS = setOf(
@@ -88,6 +93,13 @@ private val FOLLOW_UP_TERMS = setOf(
 )
 
 private val QUERY_SPLIT_REGEX = Regex("""[^\p{L}\p{N}_-]+""")
+
+internal fun extractContentQuery(rawQuery: String): String =
+    rawQuery.trim()
+        .lowercase()
+        .split(QUERY_SPLIT_REGEX)
+        .filter { it.isNotEmpty() && it !in STOP_WORDS }
+        .joinToString(" ")
 
 /** Grounded local recall helper matching only saved title, description, mentioned items, tags, and video link. */
 fun answerFromLibrary(
@@ -98,7 +110,8 @@ fun answerFromLibrary(
     val clean = question.trim()
     val searchable = clips.filterNot { it.isAnalyzing }
     val tokens = clean.lowercase().split(QUERY_SPLIT_REGEX).filter { it.isNotEmpty() }
-    val contentQuery = tokens.filter { it !in STOP_WORDS }.joinToString(" ")
+    val contentTokens = tokens.filter { it !in STOP_WORDS && it !in FOLLOW_UP_TERMS }
+    val contentQuery = extractContentQuery(clean)
     val matched = if (contentQuery.isEmpty()) {
         null
     } else {
@@ -108,7 +121,7 @@ fun answerFromLibrary(
     val isLinkFollowUp = tokens.any { it == "link" || it == "links" }
     val isFollowUp = isLinkFollowUp || tokens.any { it in FOLLOW_UP_TERMS }
     val fallbackContext = contextClips.firstOrNull { !it.isAnalyzing }
-    val best = matched ?: if (isFollowUp) fallbackContext else null
+    val best = matched ?: if (isFollowUp && contentTokens.isEmpty()) fallbackContext else null
 
     return when {
         best == null -> "No saved clip matched \"$question\". Answers search only what is saved on this phone." to null
