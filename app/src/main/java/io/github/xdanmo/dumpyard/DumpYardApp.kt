@@ -41,9 +41,10 @@ class DumpYardApp : Application() {
                 intakeManager.resumePendingJobs()
                 if (preferences.hasKey.value) {
                     workScheduler.enqueueEmbeddingBackfill()
+                    if (preferences.lastYtdlpUpdateCheckMs.value > 0L) {
+                        intakeManager.checkWeeklyUpdateIfDue()
+                    }
                 }
-                intakeManager.refreshDownloaderVersion()
-                intakeManager.checkWeeklyUpdateIfDue()
             }.onFailure { AppDiagnostics.logError("Startup", it) }
         }
         appScope.launch {

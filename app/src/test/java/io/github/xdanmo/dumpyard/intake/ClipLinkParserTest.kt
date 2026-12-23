@@ -1,10 +1,16 @@
 package io.github.xdanmo.dumpyard.intake
 
+import com.sun.net.httpserver.HttpServer
 import io.github.xdanmo.dumpyard.library.ClipKind
 import io.github.xdanmo.dumpyard.library.ClipLinkStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.URI
+import java.net.URL
 
 class ClipLinkParserTest {
 
@@ -126,5 +132,48 @@ class ClipLinkParserTest {
         }
 
         assertEquals(ClipLinkStatus.Empty, classifyClipLink("   "))
+    }
+
+    @Test
+    fun `resolveInstagramShareRedirect follows relative IG redirects, caps hops, and blocks off-domain targets`() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/share/hop1/") { ex ->
+                ex.responseHeaders.add("Location", "/share/hop2/?utm_source=ig")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            createContext("/share/hop2/") { ex ->
+                ex.responseHeaders.add("Location", "https://www.instagram.com/reel/FinalReel1/?igsh=strip")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            createContext("/share/evil/") { ex ->
+                ex.responseHeaders.add("Location", "https://evil.example/reel/Phish1/")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            createContext("/share/loop/") { ex ->
+                ex.responseHeaders.add("Location", "/share/loop/")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            start()
+        }
+        val port = server.address.port
+        val localFactory: (String) -> HttpURLConnection = { rawUrl ->
+            val u = URI(rawUrl)
+            val local = URI("http", null, "127.0.0.1", port, u.rawPath, u.rawQuery, null).toURL()
+            local.openConnection() as HttpURLConnection
+        }
+        try {
+            assertEquals(
+                "https://www.instagram.com/reel/FinalReel1/",
+                resolveInstagramShareRedirect("https://www.instagram.com/share/hop1/", localFactory),
+            )
+            assertNull(resolveInstagramShareRedirect("https://www.instagram.com/share/evil/", localFactory))
+            assertNull(resolveInstagramShareRedirect("https://www.instagram.com/share/loop/", localFactory))
+        } finally {
+            server.stop(0)
+        }
     }
 }

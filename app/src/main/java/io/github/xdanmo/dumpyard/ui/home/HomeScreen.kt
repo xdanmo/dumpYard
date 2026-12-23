@@ -581,7 +581,10 @@ fun HomeScreen(
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             if (activeQuery.isNotEmpty()) {
                                                 OutlinedButton(
-                                                    onClick = { searchQuery = "" },
+                                                    onClick = {
+                                                        searchQuery = ""
+                                                        onSearchQueryChanged("")
+                                                    },
                                                     modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                                                     shape = RoundedCornerShape(10.dp),
                                                     border = BorderStroke(1.dp, Hairline),
@@ -975,7 +978,7 @@ private fun AddReelModalSheet(
                 } else {
                     Surface(
                         onClick = {
-                            val text = readClipboardText(context)
+                            val text = extractShareUrl(readClipboardText(context))
                             if (text.isNotEmpty()) {
                                 urlInput = text
                                 pasteNotice = null

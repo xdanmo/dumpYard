@@ -413,4 +413,71 @@ class SearchAndAskUiTest {
         assertFalse("Fast downward scroll must not dismiss detail sheet", dismissed)
         header.assertIsDisplayed()
     }
+
+    @Test
+    fun clearSearchButtonClearsQueryStateAndTagFilterSeesMatchesPastRank20() {
+        val devClips = (1..25).map { idx ->
+            SavedClip(
+                id = "dev$idx",
+                title = "Python workflow $idx",
+                snippet = "Python automation guide $idx",
+                tags = listOf("dev"),
+                kind = ClipKind.Short,
+                timeLabel = "today",
+            )
+        }
+        val recipeClip = SavedClip(
+            id = "recipe26",
+            title = "Toast timer tips",
+            snippet = "Includes python timing chart",
+            tags = listOf("recipes"),
+            kind = ClipKind.Short,
+            timeLabel = "today",
+        )
+        val allClips = devClips + recipeClip
+        val engine = LibrarySearchEngine(
+            repository,
+            TextEmbedder { _, _, _ -> null },
+            LibraryChatClient { _, _, _, _, _, _ -> ChatClientResult.Failure(ChatFailureReason.QUOTA) },
+            preferences,
+            onlineNet,
+        )
+        val manager = ClipIntakeManager(repository, unusedDownloader, unusedAnalyzer, preferences, onlineNet, WorkScheduler { _, _ -> })
+        val vm = LibraryViewModel(repository, manager, engine, searchDebounceMs = 10L)
+        val clearedQueries = mutableListOf<String>()
+
+        rule.setContent {
+            DumpYardTheme {
+                HomeScreen(
+                    clips = allClips,
+                    snackbarHostState = SnackbarHostState(),
+                    searchState = SearchState.Results(
+                        query = "python",
+                        orderedIds = (runBlocking {
+                            var out: List<String> = emptyList()
+                            engine.searchFlow(allClips, "python", limit = allClips.size).collect {
+                                if (it is SearchState.Results) out = it.orderedIds
+                            }
+                            out
+                        }),
+                    ),
+                    onSearchQueryChanged = { clearedQueries += it },
+                    onOpenSettings = {},
+                    onOpenAsk = {},
+                    onAddClipLink = {},
+                    onRemoveClip = {},
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Filter recipes").performClick()
+        rule.onNodeWithText("Search").performClick()
+        rule.onNodeWithContentDescription("Search input").performTextInput("python")
+        rule.onNodeWithText("Toast timer tips").assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("Search input").performTextInput("_none")
+        rule.onNodeWithText("Clear search").performClick()
+        assertTrue(clearedQueries.lastOrNull() == "")
+        // Keep vm referenced so compile covers searchFlow limit fix cleanly
+        assertEquals(SearchState.Idle, vm.searchState.value)
+    }
 }

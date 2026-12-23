@@ -240,11 +240,6 @@ internal class QueryEmbedCache(
         clockMs() < openUntilMs
     }
 
-    fun recordSuccess() = synchronized(lock) {
-        consecutiveFailures = 0
-        openUntilMs = 0L
-    }
-
     fun recordFailure() = synchronized(lock) {
         consecutiveFailures += 1
         if (consecutiveFailures >= failureThreshold) {

@@ -39,6 +39,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Collections
+import java.util.LinkedHashMap
 
 sealed interface IntakeEnqueueResult {
     data class Queued(val clip: SavedClip, val offlineSaved: Boolean, val waitingWifi: Boolean) : IntakeEnqueueResult
@@ -77,6 +78,9 @@ class ClipIntakeManager(
     private val updateMutex = Mutex()
     private val processMutex = Mutex()
     private val queuedImmediateIds = Collections.synchronizedSet(HashSet<String>())
+    private val immediateHandled = object : LinkedHashMap<String, ProcessOutcome>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ProcessOutcome>?): Boolean = size > 64
+    }
     private val _similarClipEvents = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
     val similarClipEvents: SharedFlow<Pair<String, String>> = _similarClipEvents.asSharedFlow()
 
@@ -208,7 +212,8 @@ class ClipIntakeManager(
         }
 
         repository.markStatus(id = clipId, status = ClipIntakeStatus.QUEUED)
-        workScheduler.replaceIntake(clipId, wifiOnly = false)
+        immediateHandled.remove(clipId)
+        workScheduler.replaceIntake(clipId, wifiOnly = clipId.startsWith("instagram:") && preferences.wifiOnlyDownloads.value)
         launchImmediate(clipId)
         AppDiagnostics.log("Queue", "Enqueued $clipId")
         return true
@@ -232,7 +237,8 @@ class ClipIntakeManager(
                 workScheduler.replaceIntake(id, wifiOnly = true)
             } else {
                 repository.markStatus(id = id, status = ClipIntakeStatus.QUEUED)
-                workScheduler.replaceIntake(id, wifiOnly = false)
+                immediateHandled.remove(id)
+                workScheduler.replaceIntake(id, wifiOnly = id.startsWith("instagram:") && preferences.wifiOnlyDownloads.value)
                 launchImmediate(id)
                 enqueued += 1
             }
@@ -248,6 +254,7 @@ class ClipIntakeManager(
         val wifiOnly = preferences.wifiOnlyDownloads.value
         pendingIds.forEach { id ->
             repository.markStatus(id = id, status = ClipIntakeStatus.QUEUED)
+            immediateHandled.remove(id)
             val needsDownload = id.startsWith("instagram:")
             workScheduler.replaceIntake(id, wifiOnly = needsDownload && wifiOnly)
             if (canRunImmediately(id, wifiOnly)) {
@@ -266,6 +273,7 @@ class ClipIntakeManager(
         var kicked = 0
         queuedIds.forEach { id ->
             if (!queuedImmediateIds.contains(id) && canRunImmediately(id, wifiOnly)) {
+                immediateHandled.remove(id)
                 val needsDownload = id.startsWith("instagram:")
                 workScheduler.replaceIntake(id, wifiOnly = needsDownload && wifiOnly)
                 launchImmediate(id)
@@ -291,10 +299,12 @@ class ClipIntakeManager(
         if (!queuedImmediateIds.add(clipId)) return
         scope.launch {
             try {
-                val current = repository.findEntityById(clipId) ?: return@launch
-                if (current.intakeStatus != ClipIntakeStatus.QUEUED.name) return@launch
-                val outcome = processClip(clipId)
-                if (outcome !is ProcessOutcome.RetryLater) {
+                val (outcome, executed) = processClipInternal(
+                    clipId = clipId,
+                    onlyIfStatus = setOf(ClipIntakeStatus.QUEUED),
+                    recordImmediate = true,
+                )
+                if (executed && outcome !is ProcessOutcome.RetryLater) {
                     workScheduler.cancelIntake(clipId)
                     notifyOutcomeIfIdle(outcome)
                 }
@@ -389,9 +399,41 @@ class ClipIntakeManager(
     suspend fun processClip(
         clipId: String,
         onStage: suspend (String) -> Unit = {},
-    ): ProcessOutcome = processMutex.withLock {
-        val entity = repository.findEntityById(clipId) ?: return ProcessOutcome.Done
-        if (entity.intakeStatus == ClipIntakeStatus.READY.name) return ProcessOutcome.Done
+    ): ProcessOutcome = processClipInternal(clipId, onStage).first
+
+    internal suspend fun processQueuedWork(
+        clipId: String,
+        runAttemptCount: Int,
+        onStage: suspend (String) -> Unit = {},
+    ): ProcessOutcome = processClipInternal(
+        clipId = clipId,
+        onStage = onStage,
+        consumeImmediate = runAttemptCount == 0,
+    ).first
+
+    private suspend fun processClipInternal(
+        clipId: String,
+        onStage: suspend (String) -> Unit = {},
+        onlyIfStatus: Set<ClipIntakeStatus>? = null,
+        recordImmediate: Boolean = false,
+        consumeImmediate: Boolean = false,
+    ): Pair<ProcessOutcome, Boolean> = processMutex.withLock {
+        if (consumeImmediate) {
+            immediateHandled.remove(clipId)?.let { return it to false }
+        } else if (!recordImmediate) {
+            immediateHandled.remove(clipId)
+        }
+        val entity = repository.findEntityById(clipId) ?: return ProcessOutcome.Done to false
+        val currentStatus = runCatching { ClipIntakeStatus.valueOf(entity.intakeStatus) }.getOrNull()
+        if (currentStatus == ClipIntakeStatus.READY) return ProcessOutcome.Done to false
+        if (onlyIfStatus != null && currentStatus !in onlyIfStatus) {
+            val outcome = when (currentStatus) {
+                ClipIntakeStatus.WAITING_QUOTA -> ProcessOutcome.RetryLater(DownloadErrorKind.GEMINI_QUOTA)
+                ClipIntakeStatus.FAILED -> ProcessOutcome.Permanent(clipId)
+                else -> ProcessOutcome.Done
+            }
+            return outcome to false
+        }
         val apiKey = preferences.readKeyForRequest()
         if (apiKey.isNullOrBlank()) {
             repository.markStatus(
@@ -401,12 +443,16 @@ class ClipIntakeManager(
                 errorMessage = "Add your Gemini API key in Settings before analyzing videos.",
                 retryActionLabel = "Retry now",
             )
-            return ProcessOutcome.Permanent(clipId)
+            return ProcessOutcome.Permanent(clipId).also {
+                if (recordImmediate) immediateHandled[clipId] = it
+            } to true
         }
 
         if (!networkStatus.isOnline()) {
             repository.markStatus(clipId, ClipIntakeStatus.QUEUED)
-            return ProcessOutcome.RetryLater(DownloadErrorKind.NETWORK)
+            return ProcessOutcome.RetryLater(DownloadErrorKind.NETWORK).also {
+                if (recordImmediate) immediateHandled[clipId] = it
+            } to true
         }
 
         val model = preferences.modelName.value
@@ -417,7 +463,7 @@ class ClipIntakeManager(
             downloadTempThenAnalyze(entity, apiKey, model, existingTags, onStage)
         }
 
-        return when (result) {
+        val outcome = when (result) {
             is VideoAnalysisResult.Success -> {
                 preferences.consecutiveDownloadFailures = 0
                 onStage("Indexing search…")
@@ -431,14 +477,17 @@ class ClipIntakeManager(
                 val vector = embedder.embed(doc, apiKey, isQuery = false)
                 repository.saveAnalysisResult(clipId, result.analysis, vector)
                 if (vector != null) {
-                    val similarId = embeddingIndex?.findClosestDuplicate(clipId, vector)
-                        ?: rankSimilarVectors(
+                    val similarId = if (embeddingIndex != null) {
+                        embeddingIndex.findClosestDuplicate(clipId, vector)
+                    } else {
+                        rankSimilarVectors(
                             targetVector = vector,
                             vectors = repository.listAllEmbeddings(),
                             excludeId = clipId,
                             minSimilarity = SearchThresholds.NEAR_DUPLICATE_NOTIFY_THRESHOLD,
                             limit = 1,
                         ).firstOrNull()
+                    }
                     if (similarId != null) {
                         val similarTitle = repository.findEntityById(similarId)?.title
                         if (!similarTitle.isNullOrBlank()) {
@@ -464,6 +513,10 @@ class ClipIntakeManager(
                 if (quotaWait) ProcessOutcome.RetryLater(DownloadErrorKind.GEMINI_QUOTA) else ProcessOutcome.Permanent(clipId)
             }
         }
+        if (recordImmediate && outcome !is ProcessOutcome.Done) {
+            immediateHandled[clipId] = outcome
+        }
+        return outcome to true
     }
 
     private suspend fun processYouTubeClip(

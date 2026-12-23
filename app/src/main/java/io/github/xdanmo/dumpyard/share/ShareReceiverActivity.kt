@@ -9,7 +9,9 @@ import io.github.xdanmo.dumpyard.MainActivity
 import io.github.xdanmo.dumpyard.queue.ClipIntakeManager
 import io.github.xdanmo.dumpyard.queue.IntakeEnqueueResult
 import io.github.xdanmo.dumpyard.settings.AppPreferences
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.android.ext.android.inject
 
 /** Receives links shared from Instagram, YouTube, or browsers, queues safely, and returns cleanly. */
@@ -39,7 +41,11 @@ class ShareReceiverActivity : ComponentActivity() {
         activeShares += 1
         lifecycleScope.launch {
             try {
-                when (val result = intakeManager.intakeLink(sharedText, allowShareExtract = true)) {
+                // Keep DB save alive if user presses Back during a slow /share/ redirect lookup.
+                val result = withContext(NonCancellable) {
+                    intakeManager.intakeLink(sharedText, allowShareExtract = true)
+                }
+                when (result) {
                     is IntakeEnqueueResult.Queued -> {
                         val msg = when {
                             result.offlineSaved -> "Saved offline — tap Retry when connected"

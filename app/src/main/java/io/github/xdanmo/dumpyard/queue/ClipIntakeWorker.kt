@@ -184,7 +184,7 @@ class ClipIntakeWorker(
             onNotifyAttention: (Int) -> Unit,
         ): Result = try {
             withTimeout(JOB_TIMEOUT_MS) {
-                when (val outcome = intakeManager.processClip(clipId, onUpdateStage)) {
+                when (val outcome = intakeManager.processQueuedWork(clipId, runAttemptCount, onUpdateStage)) {
                     ProcessOutcome.Done,
                     is ProcessOutcome.Permanent,
                     -> {

@@ -64,15 +64,9 @@ internal fun rankSimilarVectors(
     limit: Int,
 ): List<String> = vectors.entries.asSequence()
     .filter { (id, _) -> id != excludeId }
-    .map { (id, vec) -> id to dotOrCosine(targetVector, vec) }
+    .map { (id, vec) -> id to cosineSimilarity(targetVector, vec) }
     .filter { (_, sim) -> sim >= minSimilarity }
     .sortedByDescending { (_, sim) -> sim }
     .take(limit)
     .map { (id, _) -> id }
     .toList()
-
-internal fun dotOrCosine(a: FloatArray, b: FloatArray): Float {
-    if (a.size != b.size || a.isEmpty()) return 0f
-    // Stored vectors from GeminiEmbedder are L2-normalized, making dot == cosine; still clamp cleanly.
-    return cosineSimilarity(a, b)
-}

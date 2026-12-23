@@ -5,7 +5,6 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import io.github.xdanmo.dumpyard.settings.AppDiagnostics
 import io.github.xdanmo.dumpyard.util.runCatchingCancellable
-import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDL.UpdateChannel
 import com.yausername.youtubedl_android.YoutubeDL.UpdateStatus
@@ -24,7 +23,7 @@ interface MediaDownloader {
     fun clearTempCache()
 }
 
-/** Downloads temporary compact MP4s (audio required, height-capped) with single-step yt-dlp + FFmpeg merge. */
+/** Downloads temporary compact single-file MP4s (audio required, height-capped) with yt-dlp. */
 class YtDlpDownloader(
     private val context: Context,
 ) : MediaDownloader {
@@ -39,7 +38,6 @@ class YtDlpDownloader(
             if (initialized) return
             withContext(Dispatchers.IO) {
                 YoutubeDL.getInstance().init(context.applicationContext)
-                FFmpeg.getInstance().init(context.applicationContext)
                 initialized = true
             }
         }
@@ -100,9 +98,9 @@ class YtDlpDownloader(
                     addOption("--max-filesize", MAX_FILESIZE)
                     // Optional `<=?` passes when Instagram omits duration metadata while still enforcing <= 15m when present.
                     addOption("--match-filter", "duration <=? $MAX_DURATION_SEC")
-                    addOption("-S", "res:480,ext:mp4:m4a")
-                    addOption("-f", "bv*+ba[ext=m4a]/bv*+ba/b[acodec!=none]/b")
-                    addOption("--merge-output-format", "mp4")
+                    // shortcut: progressive single-file streams only (no FFmpeg), re-add youtubedl-ffmpeg if DASH-only clips must be muxed
+                    addOption("-S", "res:480,ext:mp4")
+                    addOption("-f", "b[ext=mp4]/b")
                     addOption("-o", targetTemplate)
                     cookieFile?.let { addOption("--cookies", it.absolutePath) }
                 }

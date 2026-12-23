@@ -152,7 +152,7 @@ class LibraryViewModel(
             if (q.isEmpty()) {
                 flowOf(SearchState.Idle)
             } else {
-                searchEngine?.searchFlow(c, q)
+                searchEngine?.searchFlow(c, q, limit = c.size.coerceAtLeast(20))
                     ?: flowOf(SearchState.Results(q, searchClips(c, q).map { it.clip.id }))
             }
         }

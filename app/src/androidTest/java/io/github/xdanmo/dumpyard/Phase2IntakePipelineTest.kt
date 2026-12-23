@@ -797,6 +797,38 @@ class Phase2IntakePipelineTest {
         assertEquals(0, manager.retryAllFailed())
         assertTrue(wifiScheduled.all { it.second })
 
+        // Even if Wi-Fi is connected right now, retryClip/retryAllFailed must preserve wifiOnly=true in WorkManager.
+        unmetered = true
+        wifiScheduled.clear()
+        assertTrue(manager.retryClip(ig.clip.id))
+        assertEquals(1, manager.retryAllFailed())
+        assertEquals(listOf("instagram:Metered1" to true, "instagram:Metered1" to true), wifiScheduled)
+
+        // No-op tag rename ("ai" -> "#AI") must not wipe embeddings or rewrite clips.
+        assertTrue(
+            repository.insertNewSave(
+                io.github.xdanmo.dumpyard.data.ClipEntity(
+                    id = "youtube:TagNoop1111",
+                    canonicalId = "youtube:TagNoop1111",
+                    platform = "YOUTUBE",
+                    kind = "Short",
+                    normalizedUrl = "https://www.youtube.com/shorts/TagNoop1111",
+                    intakeStatus = ClipIntakeStatus.READY.name,
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                    title = "No-op Tag",
+                    summary = "Body",
+                    tagsJson = "[\"ai\"]",
+                    mentionsJson = "[]",
+                    embedding = floatArrayOf(1f, 0f).toBlob(),
+                    embeddingDim = 2,
+                    embeddingModel = "gemini-embedding-001",
+                ),
+            ),
+        )
+        assertEquals(0, repository.mergeTagAcrossClips("ai", "#AI"))
+        assertNotNull(repository.findEntityById("youtube:TagNoop1111")!!.embedding)
+
         // FTS4 must not fail on uppercase boolean keywords AND/OR/NOT/NEAR
         assertTrue(
             repository.insertNewSave(

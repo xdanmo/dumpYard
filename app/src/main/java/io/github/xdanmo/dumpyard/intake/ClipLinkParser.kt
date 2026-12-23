@@ -50,18 +50,21 @@ fun extractShareUrl(sharedText: String?): String {
 }
 
 /** Follows up to 3 Instagram HTTP redirects manually so `/share/` URLs resolve to real Reel/Post URLs. */
-internal fun resolveInstagramShareRedirect(shareUrl: String): String? {
+internal fun resolveInstagramShareRedirect(
+    shareUrl: String,
+    connectionFactory: (String) -> HttpURLConnection = { URL(it).openConnection() as HttpURLConnection },
+): String? {
     var currentUrl = shareUrl
     repeat(3) {
         val uri = runCatching { URI(currentUrl) }.getOrNull() ?: return null
         val host = uri.host?.lowercase() ?: return null
         if (host !in IG_ALLOWED_HOSTS) return null
 
-        val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+        val conn = connectionFactory(currentUrl).apply {
             requestMethod = "GET"
             instanceFollowRedirects = false
-            connectTimeout = 5_000
-            readTimeout = 5_000
+            connectTimeout = 2_500
+            readTimeout = 2_500
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
         }
         try {

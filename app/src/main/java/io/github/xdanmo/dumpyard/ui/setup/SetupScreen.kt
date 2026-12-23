@@ -258,7 +258,7 @@ fun SetupScreen(
                     Row(
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
-                            .clickable { uriHandler.openUri(GEMINI_KEY_PORTAL_URL) }
+                            .clickable { runCatching { uriHandler.openUri(GEMINI_KEY_PORTAL_URL) } }
                             .padding(end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -329,7 +329,7 @@ fun SetupScreen(
             Row(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 44.dp)
-                    .clickable { uriHandler.openUri("https://ai.google.dev/gemini-api/terms") },
+                    .clickable { runCatching { uriHandler.openUri("https://ai.google.dev/gemini-api/terms") } },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {

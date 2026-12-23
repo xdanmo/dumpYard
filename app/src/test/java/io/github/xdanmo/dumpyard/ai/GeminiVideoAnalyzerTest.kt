@@ -1,12 +1,16 @@
 package io.github.xdanmo.dumpyard.ai
 
+import com.sun.net.httpserver.HttpServer
 import io.github.xdanmo.dumpyard.data.DownloadErrorKind
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 
 class GeminiVideoAnalyzerTest {
@@ -291,5 +295,70 @@ class GeminiVideoAnalyzerTest {
         val failure = res as VideoAnalysisResult.Failure
         assertEquals(DownloadErrorKind.GEMINI_AUTH, failure.errorKind)
         assertFalse(failure.canFallbackDownload)
+    }
+
+    @Test
+    fun `HttpMediaTransport handles request headers, streaming SSE cancellation, and file upload`(): Unit = runBlocking {
+        var uploadedHeaders: Map<String, String> = emptyMap()
+        var uploadedBytes: ByteArray = ByteArray(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/ok") { ex ->
+                val body = "hello".toByteArray()
+                ex.responseHeaders.add("X-Test-Resp", "yes")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            createContext("/sse") { ex ->
+                ex.responseHeaders.add("Content-Type", "text/event-stream")
+                ex.sendResponseHeaders(200, 0)
+                ex.responseBody.use { out ->
+                    out.write("data: {\"text\":\"one\"}\n\n".toByteArray())
+                    out.flush()
+                    Thread.sleep(500)
+                }
+            }
+            createContext("/upload") { ex ->
+                uploadedHeaders = ex.requestHeaders.entries.associate { it.key.lowercase() to it.value.firstOrNull().orEmpty() }
+                uploadedBytes = ex.requestBody.readBytes()
+                val resp = """{"file":{"name":"files/up1"}}""".toByteArray()
+                ex.sendResponseHeaders(200, resp.size.toLong())
+                ex.responseBody.use { it.write(resp) }
+            }
+            start()
+        }
+        val base = "http://127.0.0.1:${server.address.port}"
+        val transport = HttpMediaTransport(connectTimeoutMs = 2_000, readTimeoutMs = 2_000)
+        val tmpFile = File.createTempFile("http_up", ".mp4").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        try {
+            val reqResp = transport.request("$base/ok", "GET", null, emptyMap())
+            assertEquals(200, reqResp.statusCode)
+            assertEquals("hello", reqResp.body)
+            assertEquals("yes", reqResp.headers.entries.firstOrNull { it.key.equals("X-Test-Resp", ignoreCase = true) }?.value)
+
+            val upResp = transport.uploadFileBytes("$base/upload", tmpFile)
+            assertEquals(200, upResp.statusCode)
+            assertEquals("upload, finalize", uploadedHeaders["x-goog-upload-command"])
+            assertEquals(4, uploadedBytes.size)
+
+            val lines = mutableListOf<String>()
+            val job = launch {
+                try {
+                    transport.streamRequest("$base/sse", "{}", emptyMap()) { line ->
+                        if (line.startsWith("data:")) lines += line
+                    }
+                } catch (_: CancellationException) {
+                }
+            }
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (lines.isEmpty() && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(15)
+            }
+            job.cancel()
+            job.join()
+            assertEquals(1, lines.size)
+        } finally {
+            tmpFile.delete()
+            server.stop(0)
+        }
     }
 }

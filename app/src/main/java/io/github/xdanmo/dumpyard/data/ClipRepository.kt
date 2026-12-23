@@ -231,7 +231,7 @@ class ClipRepository(
         afterEachBatchHook: (() -> Unit)? = null,
     ): Int {
         val cleanTarget = targetTag.trim().lowercase().trimStart('#')
-        if (cleanTarget.isEmpty()) return 0
+        if (cleanTarget.isEmpty() || cleanTarget == replacement) return 0
         val block: suspend () -> Int = {
             val now = System.currentTimeMillis()
             val modified = dao.findTagCandidates(cleanTarget).mapNotNull { row ->

@@ -11,7 +11,7 @@ Local-first Android app for saving public Instagram Reels, YouTube Shorts, and Y
 ## How links are processed
 
 - **YouTube Shorts & Videos:** Sent directly to Gemini by URL (falls back to temporary download only if direct URL inspection fails).
-- **Instagram Reels:** Temporarily downloaded on-device with audio via `youtubedl-android` (`yt-dlp` + FFmpeg), uploaded via the Gemini Files API, analyzed strictly from video visuals and spoken audio, indexed into Room FTS4 + Gemini embeddings, and deleted immediately in `finally`.
+- **Instagram Reels:** Temporarily downloaded on-device with audio via `youtubedl-android` (`yt-dlp`), uploaded via the Gemini Files API, analyzed strictly from video visuals and spoken audio, indexed into Room FTS4 + Gemini embeddings, and deleted immediately in `finally`.
 - **Saved per item:** Strictly the canonical `sourceUrl`, Gemini-extracted `title`, `summary` (description), `mentioned_items`, and `tags` (reusing existing user tags first). Captions, uploaders, hashtags, and local video files are not kept.
 
 ## Features

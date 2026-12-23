@@ -839,7 +839,7 @@ fun SettingsScreen(
                         label = "Google Gemini API Terms",
                         supportingText = "Review how Google handles data under free vs paid API use · v${BuildConfig.VERSION_NAME}",
                         showDivider = true,
-                        onClick = { uriHandler.openUri("https://ai.google.dev/gemini-api/terms") },
+                        onClick = { runCatching { uriHandler.openUri("https://ai.google.dev/gemini-api/terms") } },
                         trailing = {
                             AppIcon(kind = AppIconKind.ExternalLink, tint = TextMuted, size = 16.dp)
                         },

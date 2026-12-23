@@ -422,4 +422,52 @@ class QueueAndWorkerTest {
             immediateScope.cancel()
         }
     }
+
+    @Test
+    fun immediateRunnerAndWorkerDoNotDoubleExecuteOnQuota(): Unit = runBlocking {
+        val immediateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var calls = 0
+        val quotaAnalyzer = object : VideoAnalyzer {
+            override suspend fun analyzeYouTubeUrl(
+                youtubeUrl: String,
+                apiKey: String,
+                model: String,
+                existingTags: List<String>,
+            ): VideoAnalysisResult {
+                calls += 1
+                return VideoAnalysisResult.Failure(DownloadErrorKind.GEMINI_QUOTA, "Quota exhausted", "Retry later")
+            }
+
+            override suspend fun analyzeVideoFile(videoFile: File, apiKey: String, model: String, existingTags: List<String>) =
+                error("Unused")
+        }
+        val manager = ClipIntakeManager(
+            repository = repository,
+            downloader = noopDownloader,
+            videoAnalyzer = quotaAnalyzer,
+            preferences = preferences,
+            networkStatus = onlineNetwork,
+            workScheduler = WorkScheduler { _, _ -> },
+            immediateScope = immediateScope,
+        )
+        try {
+            val queued = manager.intakeLink("https://youtu.be/NoDupQuota1") as IntakeEnqueueResult.Queued
+            repeat(80) {
+                if (repository.findByCanonicalId(queued.clip.id)?.intakeStatus == ClipIntakeStatus.WAITING_QUOTA) return@repeat
+                delay(25)
+            }
+            assertEquals(1, calls)
+
+            // Worker attempt 0 reuses immediate outcome without re-calling Gemini; attempt 1 actually retries.
+            val attempt0 = ClipIntakeWorker.executeClipWork(queued.clip.id, 0, manager, {}, {}, {})
+            assertEquals(ListenableWorker.Result.retry(), attempt0)
+            assertEquals(1, calls)
+
+            val attempt1 = ClipIntakeWorker.executeClipWork(queued.clip.id, 1, manager, {}, {}, {})
+            assertEquals(ListenableWorker.Result.retry(), attempt1)
+            assertEquals(2, calls)
+        } finally {
+            immediateScope.cancel()
+        }
+    }
 }

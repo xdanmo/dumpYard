@@ -17,7 +17,6 @@ import androidx.compose.ui.unit.dp
 enum class AppIconKind {
     Back,
     Search,
-    Add,
     Close,
     ChatBubble,
     Settings,
@@ -70,10 +69,6 @@ fun AppIcon(
                     strokeWidth = stroke,
                     cap = StrokeCap.Round,
                 )
-            }
-            AppIconKind.Add -> {
-                drawLine(color = tint, start = pt(12f, 5f), end = pt(12f, 19f), strokeWidth = stroke, cap = StrokeCap.Round)
-                drawLine(color = tint, start = pt(5f, 12f), end = pt(19f, 12f), strokeWidth = stroke, cap = StrokeCap.Round)
             }
             AppIconKind.Close -> {
                 drawLine(color = tint, start = pt(6f, 6f), end = pt(18f, 18f), strokeWidth = stroke, cap = StrokeCap.Round)

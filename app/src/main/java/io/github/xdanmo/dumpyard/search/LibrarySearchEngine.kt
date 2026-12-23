@@ -67,7 +67,8 @@ class LibrarySearchEngine(
             .map { it.match.clip.id }
             .ifEmpty { rawFtsIds }
 
-        val embeddings = currentEmbeddingMap()
+        val rawEmbeddings = currentEmbeddingMap()
+        val embeddings = if (rawEmbeddings.isEmpty()) rawEmbeddings else rawEmbeddings.filterKeys { it in byId }
         val canTrySemantic = query.length >= SearchThresholds.MIN_SEMANTIC_QUERY_CHARS &&
             embeddings.isNotEmpty() &&
             (queryEmbedCache.get(query) != null || (networkStatus.isOnline() && !queryEmbedCache.isCircuitOpen()))
